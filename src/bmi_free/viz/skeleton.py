@@ -76,7 +76,7 @@ from bmi_free.io import import_skeleton_config, import_pc
 
 
 # =========================================================
-# 内部工具：坐标 / 连接关系
+# Internal helpers: coordinates / connections
 # =========================================================
 
 def _coor_row_to_V(row):
@@ -151,7 +151,7 @@ def _names_to_indices(name_pairs, joints, verbose=False):
         missing = [n for n in pair if n not in joint_index]
         if missing:
             if verbose:
-                print(f"跳过 {pair}，缺失 joint: {missing}")
+                print(f"skipping {pair}, missing joint: {missing}")
         else:
             result.append([joint_index[n] for n in pair])
     if not result:
@@ -188,7 +188,7 @@ def _find_triangles(edge_idx):
 
 
 # =========================================================
-# 内部工具：bounds 计算
+# Internal helpers: bounds computation
 # =========================================================
 
 def _pad_bounds(bounds, pad=0.2):
@@ -281,7 +281,7 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
         if bounds == 'auto':
             all_V = np.vstack(Vs) if Vs else None
             if all_V is None or len(all_V) == 0:
-                raise ValueError("没有数据可计算 auto bounds")
+                raise ValueError("no data available to compute auto bounds")
             mins = all_V.min(axis=0)
             maxs = all_V.max(axis=0)
             raw_bounds = [mins[0], maxs[0], mins[1], maxs[1], mins[2], maxs[2]]
@@ -291,20 +291,22 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
             joint_name = bounds[:-len('_center')]
             if joints is None:
                 raise ValueError(
-                    f"使用 '{bounds}' 这种 '{{joint}}_center' 语法时必须提供 joints 列表"
+                    f"a joints list is required when using the '{{joint}}_center' syntax like '{bounds}'"
                 )
             if joint_name not in joints:
-                raise ValueError(f"未找到关节 {joint_name!r}，可选: {joints}")
+                raise ValueError(f"joint {joint_name!r} not found; available: {joints}")
             j_idx = joints.index(joint_name)
 
             all_V = np.vstack(Vs) if Vs else None
             if all_V is None or len(all_V) == 0:
-                raise ValueError(f"没有数据可计算 '{bounds}'")
+                raise ValueError(f"no data available to compute '{bounds}'")
 
-            # 该关节在所有帧上的平均位置作为中心（单帧时就是它自己的位置）
+            # Use the joint's average position across all frames as the center
+            # (for a single frame, this is simply its own position)
             center_pos = np.mean([V[j_idx] for V in Vs], axis=0)
-            # 所有帧、所有关节的点，相对这个中心在各轴上的最大绝对偏移，
-            # 保证 scale=1.0 时三轴都恰好包住全部点
+            # The maximum absolute offset of every point (all frames, all joints)
+            # from this center along each axis, so scale=1.0 exactly encloses
+            # all points on all three axes
             half_range = np.max(np.abs(all_V - center_pos), axis=0)
 
             raw_bounds = [
@@ -313,7 +315,7 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
                 center_pos[2] - half_range[2], center_pos[2] + half_range[2],
             ]
         else:
-            raise ValueError(f"未知 bounds 模式: {bounds!r}")
+            raise ValueError(f"unknown bounds mode: {bounds!r}")
     elif isinstance(bounds, (list, tuple, np.ndarray)):
         bounds_arr = np.array(bounds).flatten()
         if len(bounds_arr) == 2:
@@ -321,9 +323,9 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
         elif len(bounds_arr) == 6:
             raw_bounds = bounds_arr.tolist()
         else:
-            raise ValueError(f"bounds 长度必须为 2 或 6，得到 {len(bounds_arr)}")
+            raise ValueError(f"bounds length must be 2 or 6, got {len(bounds_arr)}")
     else:
-        raise ValueError(f"bounds 类型错误: {type(bounds)}")
+        raise ValueError(f"wrong bounds type: {type(bounds)}")
 
     center = [
         (raw_bounds[0] + raw_bounds[1]) / 2,
@@ -344,7 +346,7 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
         factor = float(scale_str[1:])
         new_half_ranges = [h * factor for h in half_ranges]
     else:
-        raise ValueError(f"bound_scale 格式错误: {bound_scale!r}，支持 '+5', '-5', '*1.5'")
+        raise ValueError(f"invalid bound_scale format: {bound_scale!r}, supported: '+5', '-5', '*1.5'")
 
     new_half_ranges = [max(0.1, h) for h in new_half_ranges]
 
@@ -356,7 +358,7 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
 
 
 # =========================================================
-# 内部工具：帧选择 / 网格排布
+# Internal helpers: frame selection / grid layout
 # =========================================================
 
 def _select_frames(coor, indices):
@@ -388,8 +390,8 @@ def _grid_shape(n, shape):
         n_rows, n_cols = shape
         if n_rows * n_cols < n:
             raise ValueError(
-                f"shape=({n_rows},{n_cols}) 共 {n_rows*n_cols} 格，"
-                f"不够放 {n} 帧，请调大 shape。"
+                f"shape=({n_rows},{n_cols}) has {n_rows*n_cols} cells in total, "
+                f"not enough for {n} frames; please enlarge shape."
             )
     return n_rows, n_cols
 
@@ -433,7 +435,7 @@ def _normalize_frame_selection(coor, indices, shape):
     if _is_nested(indices):
         row_lens = {len(r) for r in indices}
         if len(row_lens) != 1:
-            raise ValueError(f"嵌套 indices 每行长度需一致，得到长度集合: {row_lens}")
+            raise ValueError(f"nested indices rows must have equal length, got lengths: {row_lens}")
         n_rows = len(indices)
         n_cols = row_lens.pop()
         flat_indices = [idx for row in indices for idx in row]
@@ -443,7 +445,7 @@ def _normalize_frame_selection(coor, indices, shape):
     rows, labels = _select_frames(coor, indices)
     n = len(rows)
     if n == 0:
-        raise ValueError("没有可绘制的帧，请检查 indices 或 coor。")
+        raise ValueError("no frames to draw; please check indices or coor.")
     if n == 1:
         return rows, labels, 1, 1, True
     n_rows, n_cols = _grid_shape(n, shape)
@@ -451,13 +453,13 @@ def _normalize_frame_selection(coor, indices, shape):
 
 
 # =========================================================
-# MATLAB engine 管理 / 导出显示
+# MATLAB engine management / export display
 # =========================================================
 
-# plot_skeleton.m 所在目录（与本文件同级）
+# Directory containing plot_skeleton.m (sibling of this file)
 _MATLAB_SKELETON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skeleton")
 
-# MATLAB engine 单例：懒启动，进程内复用，避免每次调用都重新起 MATLAB（很慢）
+# MATLAB engine singleton: lazily started and reused in-process, avoiding a slow MATLAB restart on every call
 _MATLAB_ENGINE = None
 
 
@@ -469,13 +471,13 @@ def _get_matlab_engine():
             import matlab.engine  # noqa: F401
         except ImportError as e:
             raise ImportError(
-                "需要 MATLAB Engine API for Python。\n"
-                "安装方法（二选一）：\n"
-                "  1) pip install matlabengine   (需与本地 MATLAB 版本匹配)\n"
+                "MATLAB Engine API for Python is required.\n"
+                "Install it with one of:\n"
+                "  1) pip install matlabengine   (must match your local MATLAB version)\n"
                 "  2) cd \"<matlabroot>/extern/engines/python\" && python setup.py install"
             ) from e
         import matlab.engine
-        print("正在启动 MATLAB engine（首次调用可能需要 10~20 秒）...")
+        print("starting MATLAB engine (the first call may take 10-20 seconds)...")
         _MATLAB_ENGINE = matlab.engine.start_matlab()
         _MATLAB_ENGINE.addpath(_MATLAB_SKELETON_DIR, nargout=0)
     return _MATLAB_ENGINE
@@ -503,7 +505,7 @@ def _display_matlab_figure(eng, fig_handle, img_format="png", dpi=150):
     suffix = ".png" if img_format == "png" else ".svg"
     tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
     tmp_path = tmp.name
-    tmp.close()  # 先关闭文件句柄，避免 Windows 下 MATLAB 写入时的文件占用冲突
+    tmp.close()  # close the handle first to avoid a file-locking conflict when MATLAB writes on Windows
 
     try:
         if img_format == "png":
@@ -513,7 +515,7 @@ def _display_matlab_figure(eng, fig_handle, img_format="png", dpi=150):
             eng.exportgraphics(fig_handle, tmp_path, "ContentType", "vector", nargout=0)
             display(SVG(filename=tmp_path))
         else:
-            raise ValueError(f"未知 img_format: {img_format!r}，可选 'png' 或 'svg'")
+            raise ValueError(f"unknown img_format: {img_format!r}, choose 'png' or 'svg'")
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
@@ -556,7 +558,7 @@ def _to_matlab_idx(idx_arr):
 
 
 # =========================================================
-# 高层接口
+# High-level interfaces
 # =========================================================
 
 def plot_skeleton_grid(
@@ -671,7 +673,7 @@ def plot_skeleton_grid(
         edges = import_skeleton_config()
 
     if isinstance(coor, pd.DataFrame) and not isinstance(coor.columns, pd.MultiIndex):
-        # coor 本身就是一帧的关节坐标（index=joint, columns=dim），如 df_pc[block]
+        # coor is itself a single frame of joint coordinates (index=joint, columns=dim), e.g. df_pc[block]
         rows, labels, n_rows, n_cols, is_single = [coor], [None], 1, 1, True
     else:
         rows, labels, n_rows, n_cols, is_single = _normalize_frame_selection(coor, indices, shape)
@@ -684,7 +686,7 @@ def plot_skeleton_grid(
             for t in labels
         ]
     elif len(titles) < n:
-        raise ValueError(f"titles 长度 ({len(titles)}) 小于帧数 ({n})。")
+        raise ValueError(f"titles length ({len(titles)}) is less than the number of frames ({n}).")
 
     joints = _row_joints(rows[0])
     edge_idx = _names_to_indices(edges, joints)
@@ -703,7 +705,7 @@ def plot_skeleton_grid(
 
     V_all = np.stack(Vs, axis=0)  # [T, N, 3]
     T, N, _ = V_all.shape
-    # matlab.double 要求 size 搭配一个按列主序(Fortran order)排好的扁平序列
+    # matlab.double requires size paired with a flattened sequence laid out in column-major (Fortran) order
     V_all_m = matlab.double(V_all.flatten(order="F").tolist(), size=(T, N, 3))
     edges_m = _to_matlab_idx(edge_idx)
     faces_m = _to_matlab_idx(tri_idx)
@@ -845,7 +847,7 @@ def plot_skeleton_animation(
         *extra,
         nargout=0,
     )
-    print(f"视频已保存: {filename}")
+    print(f"video saved: {filename}")
 
 
 
@@ -856,7 +858,7 @@ def compute_rdm(df: pd.DataFrame) -> np.ndarray:
     Returns: condensed RDM vector (length = 17*16/2 = 136).
     """
     if len(df) != 17:
-        raise ValueError(f"期望17个关节，但拿到了{len(df)}个")
+        raise ValueError(f"expected 17 joints, but got {len(df)}")
     return pdist(df.to_numpy(dtype=float), metric='euclidean')
 
 
@@ -866,7 +868,7 @@ def compute_rsa_similarity(df1: pd.DataFrame, df2: pd.DataFrame, method='spearma
     df1 and df2 must have the same index (joint-name) order, but the number
     of columns may differ (dimensions need not match).
     """
-    # 保证两边关节顺序对齐（按df1的顺序重排df2）
+    # Align the joint order on both sides (reorder df2 to match df1's order)
     df2 = df2.loc[df1.index]
 
     rdm1 = compute_rdm(df1)
@@ -910,7 +912,7 @@ def segment_triangle_intersect(p0, p1, v0, v1, v2, epsilon=1e-8):
     h = np.cross(d, edge2)
     a = np.dot(edge1, h)
     if abs(a) < epsilon:
-        return False, None  # 与三角形平行
+        return False, None  # parallel to the triangle
 
     f = 1.0 / a
     s = p0 - v0
@@ -924,7 +926,7 @@ def segment_triangle_intersect(p0, p1, v0, v1, v2, epsilon=1e-8):
         return False, None
 
     t = f * np.dot(edge2, q)
-    # t必须严格落在(0,1)之间，排除端点重合/共享顶点的情况
+    # t must fall strictly inside (0,1), excluding coincident endpoints / shared vertices
     if epsilon < t < 1 - epsilon:
         point = p0 + t * d
         return True, point
@@ -965,7 +967,7 @@ def compute_crossings(df, edges=None, epsilon=1e-8, return_details=False):
         details[edge_key] = []
 
         for face in faces:
-            # edge和face共享顶点时跳过（本来就相连，不算“穿过”）
+            # skip when the edge shares a vertex with the face (they are inherently connected, not a "crossing")
             if a_name in face or b_name in face:
                 continue
             if not set(face) <= set(joints):

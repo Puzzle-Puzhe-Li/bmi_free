@@ -13,15 +13,15 @@ from sklearn.decomposition import PCA
 
 # def show_joint_sketch(joints, conns, coords=None):
 #     """
-#     根据关节坐标绘制散点图，并画出关节之间的连接关系。
+#     Draw a scatter plot of joint coordinates and the connections between joints.
 
-#     参数:
-#         joints: 关节名称列表（与 coords 顺序一致）
-#         conn: 关节连接关系列表，如 [['Head', 'Nose'], ...]
-#         coords: 关节坐标列表，如 [(0, 0), (0, 1), ...]
-#         point_size: 散点大小
-#         figsize: 图像尺寸，默认根据坐标范围自动估算
-#         save_path: 若提供，则保存图片到该路径
+#     Parameters:
+#         joints: list of joint names (same order as coords)
+#         conn: list of joint connections, e.g. [['Head', 'Nose'], ...]
+#         coords: list of joint coordinates, e.g. [(0, 0), (0, 1), ...]
+#         point_size: scatter point size
+#         figsize: figure size; estimated from the coordinate range by default
+#         save_path: if provided, save the figure to this path
 #     """
 #     if coords is None:
 #         coords = dict(zip(joints, [
@@ -39,7 +39,7 @@ from sklearn.decomposition import PCA
 
 #     fig, ax = plt.subplots(figsize=(4, 4))
 
-#     # 先画骨骼连接线（置于底层）
+#     # Draw skeleton connections first (bottom layer).
 #     for j1, j2 in conns:
 #         if j1 in joints and j2 in joints:
 #             x1, y1 = coords[j1]
@@ -47,13 +47,13 @@ from sklearn.decomposition import PCA
 #             ax.plot([x1, x2], [y1, y2], color="k", linewidth=1,
 #                     zorder=1, solid_capstyle="round")
 
-#     # 画散点
+#     # Draw scatter points.
 #     xs = coords_arr[:, 0]
 #     ys = coords_arr[:, 1]
 #     ax.scatter(xs, ys, c=[palette['joint'][joint] for joint in joints],
 #                zorder=2)
 
-#     # 标注关节名称
+#     # Annotate joint names.
 #     for name, (x, y) in coords.items():
 #         if name in ['Head', 'Nose', 'Neck', 'Back']:
 #             ax.annotate(name.replace('(', '\n('), 
@@ -80,7 +80,7 @@ from sklearn.decomposition import PCA
 #                         textcoords="offset points",
 #                         xytext=(0, 0), fontsize=8)
 
-#     ax.invert_yaxis()  # y 越大越靠下（脚），反转后图像呈现“头上脚下”的直觉方向
+#     ax.invert_yaxis()  # larger y is lower (feet); inverting gives the intuitive "head up, feet down" orientation
 #     ax.set_aspect("equal")
 #     ax.set_xlim(coords_arr[:, 0].min() - 1.2, coords_arr[:, 0].max() + 1.6)
 #     ax.set_ylim(coords_arr[:, 1].max() + 0.6, coords_arr[:, 1].min() - 0.6)
@@ -119,8 +119,8 @@ from sklearn.decomposition import PCA
 #     freq_proj = np.einsum('fcs,f->cs', W_3way, freq_pc1)     # (n_chan, n_sample)
 #     freq_score_flat = freq_proj.mean(axis=0)                 # (n_sample,)
  
-#     # reshape 回 (n_joint, n_time);因为合并时是 (..., n_joint, n_time) -> (..., n_joint*n_time)
-#     # 按 C-order flatten 的,所以这里直接 reshape 回去顺序就是对的
+#     # reshape back to (n_joint, n_time); the merge was (..., n_joint, n_time) -> (..., n_joint*n_time)
+#     # flattened in C-order, so reshaping straight back keeps the order correct
 #     chan_score = chan_score_flat.reshape(n_joint, n_time)
 #     freq_score = freq_score_flat.reshape(n_joint, n_time)
     
@@ -189,27 +189,27 @@ from sklearn.decomposition import PCA
 #             # joints = weights[block].metadata['joint'].tolist()
 #             W = W.transpose([0, 3, 1, 2]).reshape(-1, n_chans * n_freqs * n_times)
 
-#             # 初始化 PCA，n_components 指定保留的维度数
+#             # Initialize PCA; n_components sets the number of retained dimensions
 #             pca = PCA(n_components=10, random_state=98)
 #             pca.fit(W)
 
-#             # PCA 权重矩阵 (feat, n_components)
+#             # PCA weight matrix (feat, n_components)
 #             pca_weights = pca.components_.T        # shape: (feat, n_components)
 #             df_pca_weights = pd.DataFrame(pca_weights, index=pd.MultiIndex.from_product([chans, freqs, times], names=['Channel', 'Frequency', 'Time']), columns=range(pca.n_components))
 #             df_pca_weights = df_pca_weights.reset_index().melt(id_vars=['Channel', 'Frequency', 'Time'], var_name='PC', value_name='Weight')
 #             df_pca_weights['Monkey'] = block[0]
 #             df_pca_weights_list.append(df_pca_weights)
 
-#             # 各主成分解释的方差比例
+#             # Explained variance ratio of each principal component
 #             var = pca.explained_variance_ratio_    # shape: (n_components,)
 
-#             # 如果需要将 W 投影到低维空间
+#             # Project W into the low-dimensional space if needed
 #             W_reduced = pca.transform(W)           # shape: (sample, n_components)
 #             W_reduced = W_reduced[:, :3].reshape(n_joints, -1)
 #             # df_pc.loc[(block, p.name, joints), :] = pd.DataFrame(W_reduced, index=joints, columns=[f'PC{i}' for i in range(3)])
 #             df_pc.loc[(block, p, joints), :] = W_reduced
 
-#             # 绘制解释方差比例
+#             # Plot the explained variance ratio
 #             cu_var = np.cumsum(var)
 #             plt.plot(range(pca.n_components+1), [0]+cu_var.tolist(), marker='o', color=palette['monkey'][block[0]], label=block[0])
 #             plt.xticks(range(0, pca.n_components, 2))
@@ -227,11 +227,11 @@ def decompose_neural_weights(weights):
     n_joints, n_chans, n_freqs, n_times = W.shape
     W = W.transpose([0, 3, 1, 2]).reshape(-1, n_chans * n_freqs * n_times)
 
-    # 初始化 PCA，n_components 指定保留的维度数
+    # Initialize PCA; n_components sets the number of retained dimensions
     pca = PCA(n_components=10, random_state=98)
     pca.fit(W)
 
-    # 如果需要将 W 投影到低维空间
+    # Project W into the low-dimensional space if needed
     W_reduced = pca.transform(W)           # shape: (sample, n_components)
     W_reduced = W_reduced[:, :3].reshape(n_joints, -1)
     df_pc = pd.DataFrame(W_reduced, index=pd.Categorical(joints, ordered=True), columns=['PC0', 'PC1', 'PC2'])    

@@ -30,7 +30,7 @@ def shuffle(X, dim, rng):
     N, size_d = X.shape[0], X.shape[1]
 
     rand = rng.random((N, size_d))
-    perm_idx = np.argsort(rand, axis=1)  # (N, size_d)，每个样本一套独立排列
+    perm_idx = np.argsort(rand, axis=1)  # (N, size_d), one independent permutation per sample
 
     reshaped = perm_idx.reshape(N, size_d, *([1] * (X.ndim - 2)))
     X_shuffled = np.take_along_axis(X, reshaped, axis=1)
@@ -98,16 +98,16 @@ def apply_transformation(cage_points, transformation_matrix):
     numpy.ndarray, shape (N, 3)
         Transformed 3D point coordinates.
     """
-    # 将cage_points转换为齐次坐标
+    # Convert cage_points to homogeneous coordinates.
     num_points = cage_points.shape[0]
     homogeneous_points = np.hstack(
         (cage_points, np.ones((num_points, 1))))  # shape (N, 4)
 
-    # 应用变换矩阵
+    # Apply the transformation matrix.
     transformed_homogeneous_points = (
         transformation_matrix @ homogeneous_points.T).T  # shape (N, 4)
 
-    # 转换回3D坐标
+    # Convert back to 3D coordinates.
     transformed_points = transformed_homogeneous_points[:, :3]
 
     return transformed_points

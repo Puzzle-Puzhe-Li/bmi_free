@@ -52,7 +52,7 @@ from bmi_free.io import import_joints
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 数学工具
+# Math utilities
 # ─────────────────────────────────────────────────────────────────────────────
 AXES = ('x', 'y', 'z')
 
@@ -252,7 +252,7 @@ def bend_angle(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 关节角度计算
+# Joint angle computation
 # ─────────────────────────────────────────────────────────────────────────────
 
 def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
@@ -290,9 +290,9 @@ def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
         distal:   bone axis = Knee−Hip,        cross-arm = Ankle−Knee
     Knee(L/R)    three-point angle: Hip → Knee → Ankle
     """
-    p = df_pos  # 简写
+    p = df_pos  # shorthand
 
-    # 复用公共框架
+    # Reuse the common frames
     R_trunk_lower = make_frame(p['Back']   - p['Sacrum'],
                                p['Hip(R)'] - p['Hip(L)'])
     R_trunk_upper = make_frame(p['Neck']   - p['Back'],
@@ -300,28 +300,28 @@ def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
 
     out = {}
 
-    # 颈
+    # Neck
     R_neck_prox = make_frame(p['Neck'] - p['Back'],
                               p['Shoulder(R)'] - p['Shoulder(L)'])
     R_neck_dist = make_frame(p['Head'] - p['Neck'],
                               p['Nose'] - p['Head'])
     out['Neck'] = rot_angle(R_neck_prox, R_neck_dist)
 
-    # 肩
+    # Shoulder
     for side in ['L', 'R']:
         R_arm = make_frame(p[f'Elbow({side})']   - p[f'Shoulder({side})'],
                            p[f'Wrist({side})']    - p[f'Elbow({side})'])
         out[f'Shoulder({side})'] = rot_angle(R_trunk_upper, R_arm)
 
-    # 肘
+    # Elbow
     for side in ['L', 'R']:
         out[f'Elbow({side})'] = bend_angle(
             p[f'Shoulder({side})'], p[f'Elbow({side})'], p[f'Wrist({side})'])
         
-    # 背
+    # Back
     out['Back'] = rot_angle(R_trunk_lower, R_trunk_upper)
 
-    # 骶
+    # Sacrum
     hip_mid = (p['Hip(L)'] + p['Hip(R)']) / 2
     R_pelvis     = make_frame(p['Sacrum'] - hip_mid,
                             p['Hip(R)'] - p['Hip(L)'])
@@ -329,13 +329,13 @@ def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
                                 p['Hip(R)'] - p['Hip(L)'])
     out['Sacrum'] = rot_angle(R_pelvis, R_lower_spine)
 
-    # 髋
+    # Hip
     for side in ['L', 'R']:
         R_leg = make_frame(p[f'Knee({side})']  - p[f'Hip({side})'],
                            p[f'Ankle({side})'] - p[f'Knee({side})'])
         out[f'Hip({side})'] = rot_angle(R_trunk_lower, R_leg)
 
-    # 膝
+    # Knee
     for side in ['L', 'R']:
         out[f'Knee({side})'] = bend_angle(
             p[f'Hip({side})'], p[f'Knee({side})'], p[f'Ankle({side})'])
@@ -377,27 +377,27 @@ def quan_to_edf(df_angle: pd.DataFrame, output_path: str,
     """
     import mne
  
-    # ── 采样率 ────────────────────────────────────────────────────
+    # ── Sampling rate ─────────────────────────────────────────────
     t     = df_angle.index.to_numpy(dtype=float)
     diffs = np.diff(t)
     sfreq_raw = 1.0 / np.median(diffs)
  
     jitter = np.std(diffs) / np.median(diffs)
     if jitter > 0.01:
-        print(f"[警告] 时间戳不均匀（抖动 {jitter*100:.1f}%），"
-              f"按中位采样率 {sfreq_raw:.2f} Hz 存储。")
+        print(f"[warning] uneven timestamps (jitter {jitter*100:.1f}%), "
+              f"storing with the median sampling rate {sfreq_raw:.2f} Hz.")
  
-    sfreq = round(sfreq_raw)   # EDF 要求整数采样率
+    sfreq = round(sfreq_raw)   # EDF requires an integer sampling rate
  
-    # ── 数据截断到整秒 ─────────────────────────────────────────────
+    # ── Truncate data to whole seconds ────────────────────────────
     data = df_angle.to_numpy(dtype=np.float64).T          # (n_ch, n_times)
     n_complete = (data.shape[1] // sfreq) * sfreq
     if n_complete < data.shape[1]:
-        print(f"[info] 末尾 {data.shape[1] - n_complete} 帧截断"
-              f"（EDF 要求总时长为整数秒）。")
+        print(f"[info] trailing {data.shape[1] - n_complete} frames truncated "
+              f"(EDF requires a whole-second total duration).")
     data = data[:, :n_complete]
  
-    # ── 构建 MNE RawArray ──────────────────────────────────────────
+    # ── Build MNE RawArray ────────────────────────────────────────
     ch_names = list(df_angle.columns)
     info = mne.create_info(
         ch_names = ch_names,
@@ -410,7 +410,7 @@ def quan_to_edf(df_angle: pd.DataFrame, output_path: str,
  
     raw = mne.io.RawArray(data, info, verbose=False)
  
-    # ── 导出 EDF ───────────────────────────────────────────────────
+    # ── Export EDF ───────────────────────────────────────────────
     mne.export.export_raw(
         output_path, raw, fmt='edf',
         overwrite=overwrite, verbose=False,
@@ -421,7 +421,7 @@ def quan_to_edf(df_angle: pd.DataFrame, output_path: str,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 局部角速度
+# Local angular velocity
 # ─────────────────────────────────────────────────────────────────────────────
 LOCAL_ANGVEL_COLUMNS = [
     'Head',

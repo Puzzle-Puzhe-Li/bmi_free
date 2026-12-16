@@ -3,14 +3,14 @@ import pandas as pd
 from pathlib import Path
 from decouple import config
 
-# 建立文件路径字典，键为文件夹名，值为文件夹路径
+# Build a dict mapping folder names to their paths.
 path_proj = Path(config("PROJ_DATA_DIR"))
 path = {}
 for folder in path_proj.iterdir():
     if folder.is_dir():
         path[folder.name] = folder
 
-# 原始数据单独存放，路径由 .env 中的 RAW_DATA_DIR 指定
+# Raw data is stored separately; its path is set via RAW_DATA_DIR in .env.
 path['raw'] = Path(config("RAW_DATA_DIR"))
 
 # path_features = Path(r'Y:\decoder_ana\features')
@@ -245,9 +245,9 @@ def get_bdf_start_time(path_bdf):
     from pyedflib import EdfReader
 
     with EdfReader(str(path_bdf)) as f:
-        # 获取开始时间（datetime 对象）
-        start_time = f.getStartdatetime()  # 返回 datetime.datetime
-        start_time = start_time.replace(microsecond=start_time.microsecond * 10) # 似乎解析规则不一样，所以这里要乘以10
+        # Get the start time as a datetime object.
+        start_time = f.getStartdatetime()  # returns a datetime.datetime
+        start_time = start_time.replace(microsecond=start_time.microsecond * 10)  # parsing rule differs, so multiply by 10
     return start_time
 
 def import_ch_names():
@@ -614,47 +614,47 @@ def import_ecog_features(block, monkey=None, fn_postfix='', num_packages=None):
 
     block_str = _block_str(block, monkey)
 
-    # 检查fn_postfix是否为空字符串，如果不为空且不是以_开头，则添加_
+    # Prepend '_' if fn_postfix is non-empty and does not start with '_'.
     if fn_postfix and not fn_postfix.startswith('_'):
         fn_postfix = '_' + fn_postfix
     
-    # 生成第一个包的文件名
+    # Build the filename of the first package.
     base_filename = f"ecog_features_{block_str}"
     if fn_postfix:
         base_filename += fn_postfix
     
-    # 读取数据包
+    # Read data packages.
     features = []
     i = 0
     while True:
-        # 生成当前包的文件名
+        # Build the filename of the current package.
         if i == 0:
             filename = f"{base_filename}.mat"
         else:
             filename = f"{base_filename}_{i}.mat"
         
-        # 拼接文件路径
+        # Assemble the file path.
         filepath = path['features'] / filename
 
-        # 检查文件是否存在
+        # Check whether the file exists.
         if not filepath.exists():
             print(f'File {filepath} does not exist.')
-            break  # 如果没有文件，则停止读取
+            break  # Stop reading if the file is missing.
         
-        # 加载mat文件并提取数据
+        # Load the mat file and extract the data.
         mat_data = loadmat(filepath)
         features_pkg = mat_data['features_pkg']
         
-        # 将当前包的数据加入到features中
+        # Append the current package's data to features.
         features.append(features_pkg)
         
         i += 1
         
-        # 如果指定了读取数量，则停止
+        # Stop if the requested number of packages has been read.
         if num_packages and i >= num_packages:
             break
 
-    # 将所有包合并成一个大数组
+    # Concatenate all packages into a single array.
     return np.concatenate(features, axis=0).astype('float32')
 
 def import_pos(block, monkey=None, postfix=""):

@@ -90,7 +90,7 @@ def plot_cube_faces(data, cmap='viridis', vmin=None, vmax=None,
     """
     data = np.asarray(data)
     if data.ndim != 3:
-        raise ValueError(f"data 必须是三维数组，当前 shape={data.shape}")
+        raise ValueError(f"data must be a 3D array, current shape={data.shape}")
     nx, ny, nz = data.shape
 
     if vmin is None:
@@ -112,32 +112,32 @@ def plot_cube_faces(data, cmap='viridis', vmin=None, vmax=None,
                          rstride=1, cstride=1, shade=False,
                          linewidth=0, antialiased=False)
 
-    # 网格坐标用整数下标的边界（0..n），使每个体素格子对应一个颜色格
+    # Grid coordinates use integer-index boundaries (0..n) so each voxel maps to one color cell
     xg = np.arange(nx + 1)
     yg = np.arange(ny + 1)
     zg = np.arange(nz + 1)
 
-    # ---- 顶面 z = nz (取 data[:, :, -1]) ----
+    # ---- Top face z = nz (use data[:, :, -1]) ----
     X, Y = np.meshgrid(xg, yg, indexing='ij')
     Z = np.full_like(X, nz, dtype=float)
     draw(X, Y, Z, data[:, :, -1])
 
-    # ---- 正面 y = 0 (取 data[:, 0, :]) ----
+    # ---- Front face y = 0 (use data[:, 0, :]) ----
     X, Z = np.meshgrid(xg, zg, indexing='ij')
     Y = np.zeros_like(X, dtype=float)
     draw(X, Y, Z, data[:, 0, :])
 
-    # ---- 侧面 x = nx (取 data[-1, :, :]) ----
+    # ---- Side face x = nx (use data[-1, :, :]) ----
     Y, Z = np.meshgrid(yg, zg, indexing='ij')
     X = np.full_like(Y, nx, dtype=float)
     draw(X, Y, Z, data[-1, :, :])
 
-    # 立方体边框线（可选，增强立体感）
+    # Cube outline (optional, enhances depth perception)
     r_x, r_y, r_z = [0, nx], [0, ny], [0, nz]
     corners = np.array(list(product(r_x, r_y, r_z)))
     for s, e in combinations(corners, 2):
         diffs = np.abs(s - e)
-        if np.sum(diffs > 0) == 1:  # 只连同一条棱上的顶点
+        if np.sum(diffs > 0) == 1:  # only connect vertices on the same edge
             ax.plot3D(*zip(s, e), color="k", linewidth=0.8, alpha=0.4)
 
     ax.set_xlim(0, nx)
@@ -161,7 +161,7 @@ class NMTECoGMapper:
     """
 
     # ======================================================================
-    # 初始化与基础配置
+    # Initialization and basic configuration
     # ======================================================================
 
     def __init__(self, maptmp='ecog64_20250606', matlab_engine=None, **kwargs):
@@ -184,11 +184,11 @@ class NMTECoGMapper:
 
         self.set_maptmp(maptmp)
 
-        # 默认 ft_cfg
+        # Default ft_cfg
         self._ft_cfg = None
         self.set(**kwargs)
 
-        # 启动 FieldTrip
+        # Start FieldTrip
         while not self.eng:
             time.sleep(0.5)
         self.eng.ft_defaults(nargout=0)
@@ -198,7 +198,7 @@ class NMTECoGMapper:
         self.maptmp = maptmp
 
     # ======================================================================
-    # ft_sourceplot 参数配置
+    # ft_sourceplot parameter configuration
     # ======================================================================
 
     def set(self,
@@ -352,38 +352,38 @@ class NMTECoGMapper:
         # check cmap
         funcolormap = self._check_cmap(funcolormap)
 
-        # 处理colorbar参数，保证只在plt里画图用到
+        # Handle the colorbar parameter, used only for plotting in plt
         colorbar = self._check_colorbar(colorbar)
 
-        # 构建ft_cfg结构体
+        # Build the ft_cfg struct
         frame = inspect.currentframe()
         args_info = inspect.getargvalues(frame)
 
         ft_cfg = {arg: locals()[arg]
-                  for arg in args_info.args if arg != 'self'}  # 过滤掉None值
+                  for arg in args_info.args if arg != 'self'}  # filter out None values
 
-        # 处理需要转换为MATLAB数组并reshape的参数
+        # Handle parameters that need conversion to MATLAB arrays and reshaping
         params = ['funcolorlim', 'position']
 
         for param in params:
-            # 检查参数是否存在且不为None
+            # Check whether the parameter exists and is not None
             if param in ft_cfg.keys():
                 if ft_cfg[param] is not None:
-                    # 将参数转换为MATLAB数组并reshape
+                    # Convert the parameter to a MATLAB array and reshape
                     ft_cfg.update({param: self._convert_to_matlab_array(
                         ft_cfg[param]).reshape(1, -1)})
 
-        # 过滤None值
+        # Filter out None values
         ft_cfg = {k: v for k, v in ft_cfg.items() if v is not None}
         ft_cfg = {k: np.ascontiguousarray(v) if isinstance(v, np.ndarray) else v
                     for k, v in ft_cfg.items()}
 
-        # 识别是否首次调用，构建默认ft_cfg结构体
+        # Detect the first call and build the default ft_cfg struct
         if self._ft_cfg is None:
             self._ft_cfg = ft_cfg
             self.ft_cfg = ft_cfg
         else:
-            # 检查和默认结构体中不一样的部分
+            # Check the parts that differ from the default struct
             ft_cfg = {k: v for k, v in ft_cfg.items(
             ) if k not in self._ft_cfg or v is not self._ft_cfg[k]}
             self.ft_cfg.update(ft_cfg)
@@ -407,7 +407,7 @@ class NMTECoGMapper:
         return np.array(array).astype('double')
 
     # ======================================================================
-    # values / picks 规范化（核心输入逻辑）
+    # values / picks normalization (core input logic)
     # ======================================================================
 
     def _check_values(self, values, picks):
@@ -441,9 +441,9 @@ class NMTECoGMapper:
             elif arr.ndim == 3:
                 return arr
             else:
-                raise ValueError("values 只允许 1–3 维")
+                raise ValueError("values must be 1-3 dimensional")
 
-        # 规范 picks
+        # Normalize picks
         if picks is not None:
             if isinstance(picks, (str, int)):
                 picks = [picks]
@@ -474,11 +474,11 @@ class NMTECoGMapper:
 
             elif picks is not None and _is_str_axis(s.index):
                 if not set(picks).issubset(s.index):
-                    raise ValueError("picks 不是 Series index 的子集")
+                    raise ValueError("picks is not a subset of the Series index")
                 s = s.loc[picks]
 
             elif picks is not None and len(s) != len(picks):
-                raise ValueError("Series 长度与 picks 不一致")
+                raise ValueError("Series length does not match picks")
 
             return _ensure_3d(s.to_numpy()), picks or []
 
@@ -508,7 +508,7 @@ class NMTECoGMapper:
                     df = df[picks]
                     ch_axis = 1
                 else:
-                    raise ValueError("无法根据 picks 确定通道轴")
+                    raise ValueError("cannot determine the channel axis from picks")
 
             arr = df.to_numpy()
             if ch_axis == 1:
@@ -516,12 +516,12 @@ class NMTECoGMapper:
 
             return _ensure_3d(arr), picks or []
 
-        # ---------- 其他 ----------
+        # ---------- others ----------
         arr = np.asarray(values)
         return _ensure_3d(arr), picks or []
 
     # ======================================================================
-    # compute / render / layout 三层
+    # compute / render / layout three layers
     # ======================================================================
 
     def _compute_maps(self, values, picks, savepath):
@@ -646,7 +646,7 @@ class NMTECoGMapper:
         return fig
 
     # ======================================================================
-    # map 主接口
+    # map main interface
     # ======================================================================
 
     def map(self, values, picks=None, plot=True, share_x=False, share_y=False, savepath=None, row_labels=None, col_labels=None, **kwargs):
@@ -685,7 +685,7 @@ class NMTECoGMapper:
 
         self.set(**kwargs)
 
-        # funcolorlim 自动推断
+        # funcolorlim auto inference
         if self.ft_cfg.get("funcolorlim", None) is None:
             if share_x and share_y:
                 lo, hi = np.percentile(values, [5, 95])
@@ -709,7 +709,7 @@ class NMTECoGMapper:
         return fig if plot else None
 
     # ======================================================================
-    # 工具函数
+    # Utility functions
     # ======================================================================
 
     def _check_cmap(self, cmap):
@@ -729,7 +729,7 @@ class NMTECoGMapper:
         """
         if isinstance(cmap, str):
             if cmap not in plt.colormaps():
-                raise ValueError(f"{cmap} 不是 matplotlib 内置 colormap")
+                raise ValueError(f"{cmap} is not a built-in matplotlib colormap")
             self.cmap = cmap
             return plt.colormaps[cmap](np.linspace(0, 1, 256))[:, :3]
         elif isinstance(cmap, Colormap):
@@ -787,7 +787,7 @@ class NMTECoGMapper:
             self.eng.quit()
 
 # def show_features(X):
-#     # 检查特征是否有伪迹
+#     # Check whether the features contain artifacts
 #     plt.figure(figsize=(10, 3))
 #     plt.plot(X.mean(axis=(1, 2)))
 #     plt.axis('off')
@@ -822,7 +822,7 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
     width_ratios = kwargs.pop('width_ratios', (1, 2, 2, 20))
     var_hist_ratio = kwargs.pop('var_hist_ratio', width_ratios[3]*3)   
 
-    fs, lw = 4, 0.2   # 字号 (pt) 和线宽 (pt)
+    fs, lw = 4, 0.2   # font size (pt) and line width (pt)
     tick_major, tick_minor = 1.2, 0.7
     rc = {
         'font.size': fs, 'axes.labelsize': fs, 'axes.titlesize': fs,
@@ -892,7 +892,7 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
             **kwargs
         )
 
-        # ---- 用 cortex.plot_topomap 替换 MNE 自带拓扑图 ----
+        # ---- Replace MNE topomap with cortex.plot_topomap ----
         ax_topo.clear()
         plot_topomap(
             components[:, ic_idx],
@@ -900,16 +900,16 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
             ch_names=ica_ch_names,
             ax=ax_topo,
             show_colorbar=False,
-            interp_resolution=150,     # 默认 1000 太慢，小图 150 足够
+            interp_resolution=150,     # default 1000 is too slow, 150 is enough for small figures
             frame_lw=lw,
         )        
 
-        # ---- PSD y 轴: 主刻度 100，次刻度 10，不显示数字 ----
+        # ---- PSD y-axis: major ticks 100, minor ticks 10, no tick labels ----
         ax_spectrum.yaxis.set_major_locator(ticker.MultipleLocator(100))
         ax_spectrum.yaxis.set_minor_locator(ticker.MultipleLocator(10))
         ax_spectrum.tick_params(axis='y', which='both', labelleft=False, labelright=False)
 
-        # ---- PSD: x 轴 log，次级刻度每 10 Hz 一格 ----
+        # ---- PSD: log x-axis, minor ticks every 10 Hz ----
         ax_spectrum.set_xscale('log')
         ax_spectrum.set_xlim(psd_args.get('fmin', 1), psd_args.get('fmax', 150))
         ax_spectrum.xaxis.set_major_locator(ticker.FixedLocator([1, 10, 100]))
@@ -917,18 +917,18 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
         ax_spectrum.xaxis.set_minor_locator(ticker.MultipleLocator(10))
         ax_spectrum.xaxis.set_minor_formatter(ticker.NullFormatter())
 
-        # ---- Epochs 图 (ax_image): 主刻度 300，次刻度 60，不显示数字 ----
+        # ---- Epochs plot (ax_image): major ticks 300, minor ticks 60, no tick labels ----
         ax_image.yaxis.set_major_locator(ticker.MultipleLocator(300))
         ax_image.yaxis.set_minor_locator(ticker.MultipleLocator(60))
 
-        # ---- AU 图 (ax_erp): 每 0.1 一个主刻度，不显示数字 ----
+        # ---- AU plot (ax_erp): major tick every 0.1, no tick labels ----
         ax_erp.yaxis.set_major_locator(ticker.MaxNLocator(3))
 
-        # ---- 方差图 (ax_variance): 主刻度 3，次刻度 1，不显示数字 ----
+        # ---- Variance plot (ax_variance): major ticks 3, minor ticks 1, no tick labels ----
         ax_variance.yaxis.set_major_locator(ticker.MaxNLocator(4))
         ax_variance.yaxis.set_minor_locator(ticker.AutoMinorLocator(3))
 
-        # 三个图都隐藏 y 轴刻度标签（保留刻度线和 y 轴标题）
+        # Hide y-axis tick labels for all three plots (keep ticks and y-axis titles)
         for ax in (ax_image, ax_erp, ax_variance):
             ax.yaxis.labelpad = 1.5
             ax.tick_params(axis='y', which='both', labelleft=False, labelright=False)        
@@ -939,12 +939,12 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
             ax.set_title("")
         ax_spectrum.set_ylabel("PSD (dB/Hz)")
 
-        # 缩小散点
+        # Shrink the scatter points
         for collection in ax_variance.collections:
             collection.set_sizes([0.3])
             collection.set_linewidth(0)
 
-        # 对 variance 轴进行自定义刻度
+        # Customize ticks for the variance axis
         ax_variance.set_xlim(0, 30 * 60)
         ax_variance.xaxis.set_major_locator(ticker.MultipleLocator(1 * 60))
         ax_variance.xaxis.set_minor_locator(ticker.MultipleLocator(10))
@@ -954,7 +954,7 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
 
         is_last = (row == n_components - 1)
 
-        # x轴：erp 始终保留，其余非最后一行隐藏
+        # x-axis: erp always kept, others hidden except the last row
         if not is_last:
             for ax in [ax_topo, ax_image, ax_spectrum, ax_variance, ax_erp]:
                 plt.setp(ax.get_xticklabels(), visible=False)
@@ -962,12 +962,12 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
         else:
             ax_variance.set_xlabel("Time (min)")
 
-        # erp 始终强制显示 x 轴（MNE 可能会隐藏它）
+        # erp always forces the x-axis to be shown (MNE may hide it)
         ax_erp.xaxis.set_tick_params(labelbottom=True)
 
-        # 对ax_extra进行处理，确保只处理本行的额外轴
+        # Process ax_extra to ensure only the extra axes of the current row are handled
         extra_axes = [ax for ax in fig.get_axes() if ax not in known_axes]
-        # extra_axes 里前5个是本行的，剩下的是 MNE 自动添加的
+        # the first 5 extra_axes belong to this row, the rest are auto-added by MNE
         extra_axes = [ax for ax in extra_axes 
                       if ax not in {ax_topo, ax_image, ax_erp, ax_spectrum, ax_variance}]
         
@@ -975,7 +975,7 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
             if row == 0:
                 ref_x['variance_twin'] = ax_extra
             else:
-                # 新版 matplotlib 的正确共享方式
+                # the correct sharing approach in newer matplotlib
                 ax_extra.sharex(ref_x['variance_twin'])
             if not is_last:
                 plt.setp(ax_extra.get_xticklabels(), visible=False)
@@ -984,7 +984,7 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
                 ax_extra.set_xticklabels([''] + ax_extra.get_xticklabels()[1:])
 
         hist_axes.append((ax_variance, list(extra_axes)))
-        known_axes.update(fig.get_axes())  # 记录本行结束后所有已知轴            
+        known_axes.update(fig.get_axes())  # record all known axes after this row ends            
 
     from matplotlib.text import Text
     from matplotlib.lines import Line2D
@@ -1010,12 +1010,12 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
     plt.tight_layout()
     fig.align_xlabels()
 
-    # ---- 调整方差散点图 : 直方图 = var_hist_ratio : 1 ----
-    fig.canvas.draw()   # 让 axes_grid1 的 locator 先算出实际位置
+    # ---- Adjust variance scatter : histogram = var_hist_ratio : 1 ----
+    fig.canvas.draw()   # let axes_grid1 locator compute actual positions first
     for ax_var, extras in hist_axes:
         if not extras:
             continue
-        ax_hist = max(extras, key=lambda a: a.get_position().x0)   # 最靠右的就是直方图
+        ax_hist = max(extras, key=lambda a: a.get_position().x0)   # the rightmost one is the histogram
         pv, ph = ax_var.get_position(), ax_hist.get_position()
 
         left, right = pv.x0, ph.x1
@@ -1024,7 +1024,7 @@ def plot_ica_properties_grid(ica, inst, **kwargs):
         w_scatter = usable * var_hist_ratio / (var_hist_ratio + 1)
         w_hist = usable / (var_hist_ratio + 1)
 
-        # 去掉 locator，否则 set_position 会被 axes_grid1 覆盖
+        # remove the locator, otherwise set_position gets overridden by axes_grid1
         ax_var.set_axes_locator(None)
         ax_hist.set_axes_locator(None)
         ax_var.set_position([left, pv.y0, w_scatter, pv.height])
@@ -1183,26 +1183,26 @@ def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
 
 if __name__ == "__main__":
     """
-    示例：
-    - 构造 channels × samples × groups 的模拟数据
-    - 使用 share_x / share_y 进行统一颜色映射
-    - 展示多样本 × 多分组的布局效果
+    Examples:
+    - Build simulated data of channels × samples × groups
+    - Use share_x / share_y for unified color mapping
+    - Show layout effect for multiple samples × multiple groups
     """
 
     # -------------------------------
-    # 创建 Mapper
+    # Create Mapper
     # -------------------------------
     mapper = NMTECoGMapper(
         maptmp="ecog64_20250606"
     )
 
     # -------------------------------
-    # 构造示例数据
+    # Build example data
     # -------------------------------
-    # 假设：
-    #   - 64 个通道
-    #   - 5 个样本（例如时间窗 / trial）
-    #   - 3 个分组（例如条件）
+    # Assumptions:
+    #   - 64 channels
+    #   - 5 samples (e.g., time windows / trials)
+    #   - 3 groups (e.g., conditions)
     n_channels = 64
     n_samples = 3
     n_groups = 2
@@ -1212,7 +1212,7 @@ if __name__ == "__main__":
     )
 
     # -------------------------------
-    # 调用 map
+    # Call map
     # -------------------------------
     axes = mapper.map(
         values,
@@ -1224,11 +1224,11 @@ if __name__ == "__main__":
     )
 
     # -------------------------------
-    # 显示结果
+    # Show the result
     # -------------------------------
     plt.show()
 
     # -------------------------------
-    # 清理资源
+    # Clean up resources
     # -------------------------------
     mapper.close()

@@ -32,7 +32,7 @@ def simp_pls_python(
     y: np.ndarray,
     ncomp: int = 50,
     train_frac: float = 0.7,
-    scale_X: bool = True,   # 建议保持 True，除非确认 simp_pls.m 未标准化
+    scale_X: bool = True,   # keep True unless simp_pls.m is confirmed not to standardize
     scale_y: bool = False,
 ) -> tuple:
     """
@@ -66,29 +66,29 @@ def simp_pls_python(
     X_2d = X.reshape(T_total, -1).astype('float64')
     y    = y.reshape(-1, 1).astype('float64')
     
-    # 训练/测试划分（时间顺序）
+    # Train/test split (temporal order)
     n_train = int(T_total * train_frac)
     X_tr, X_te = X_2d[:n_train], X_2d[n_train:]
     y_tr, y_te = y[:n_train],    y[n_train:]
     
-    # 可选：X 标准化
+    # Optional: standardize X
     sx = None
     if scale_X:
         sx = StandardScaler()
         X_tr = sx.fit_transform(X_tr)
         X_te = sx.transform(X_te)
     
-    # 可选：y 标准化
+    # Optional: standardize y
     sy = None
     if scale_y:
         sy = StandardScaler()
         y_tr = sy.fit_transform(y_tr)
     
-    # PLS 拟合
+    # PLS fit
     pls = PLSRegression(n_components=ncomp, scale=False, max_iter=500)
     pls.fit(X_tr, y_tr)
     
-    # 预测
+    # Predict
     y_pred = pls.predict(X_te)
     if scale_y:
         y_pred = sy.inverse_transform(y_pred)
@@ -115,16 +115,16 @@ def zscore_feature(X):
     numpy.ndarray
         Standardized feature matrix, with the same shape as the input.
     """
-    # 假设 X_freq_time shape: (frame, channel, time, freq)
+    # Assume X_freq_time shape: (frame, channel, time, freq)
     n_frame, n_channel, n_time, n_freq = X.shape
 
-    # 重塑为 (channel, freq, frame * time)，将每个通道每个频率点的所有时间点串联
+    # Reshape to (channel, freq, frame * time), concatenating all time points per channel/frequency
     X = X.transpose(1, 3, 0, 2).reshape(n_channel, n_freq, -1)
 
-    # 沿着时间轴进行 zscore 标准化，忽略 NaN
+    # zscore along the time axis, ignoring NaN
     X = zscore(X, axis=-1, nan_policy='omit')
 
-    # 还原为原始形状 (frame, channel, time, frequency)
+    # Restore the original shape (frame, channel, time, frequency)
     X = X.reshape(n_channel, n_freq, n_frame, n_time).transpose(2, 0, 3, 1)
     return X
 
@@ -170,7 +170,7 @@ def build_full_time_axis(
     # y_true_full = np.full(n_frames_total, np.nan, dtype=np.float64)
     y_pred_full = np.full(n_frames_total, np.nan, dtype=np.float64)
     
-    # 拼接训练集和测试集的预测值 (按 alive_indices 的顺序)
+    # Concatenate train/test predictions (in alive_indices order)
     y_pred_all = np.concatenate([y_train_pred.flatten(), y_test_pred.flatten()])
     
     # y_true_full[alive_indices] = y_valid.flatten()
@@ -220,7 +220,7 @@ def sliding_r_with_valid_mask(
     """
     n = len(y_true)
     
-    # 如果窗口大于总长度，返回全 NaN
+    # Return all NaN if the window is larger than the total length
     if window > n:
         return np.full(n, np.nan)
     
@@ -232,11 +232,11 @@ def sliding_r_with_valid_mask(
     for i, start in enumerate(starts):
         idx = slice(start, start + window)
         
-        # 检查窗口内所有帧是否都有效，且没有 NaN
+        # Check that all frames in the window are valid and contain no NaN
         if valid_mask[idx].all() and not np.isnan(y_true[idx]).any() and not np.isnan(y_pred[idx]).any():
             r_values[i] = pearsonr(y_true[idx], y_pred[idx])[0]
     
-    # 插值回每个时间点，边缘用 NaN 填充
+    # Interpolate back to each time point, padding edges with NaN
     if len(starts) == 1:
         return np.full(n, r_values[0])
     
@@ -285,7 +285,7 @@ def get_annotations_for_edf(
     duration_list = []
     description_list = []
     
-    # 1. 继承原始 BAD 标注
+    # 1. Inherit the original BAD annotations
     if raw_annotations is not None:
         for onset, duration, desc in zip(
             raw_annotations.onset,
@@ -293,38 +293,38 @@ def get_annotations_for_edf(
             raw_annotations.description
         ):
             if desc.lower().startswith('bad'):
-                # 转换为相对于 sample_start 的时间
+                # Convert to time relative to sample_start
                 onset_list.append(onset - sample_start)
                 duration_list.append(duration)
                 description_list.append(desc)
     
-    # 2. 标注 train/test 分割点
+    # 2. Mark the train/test split point
     if alive_indices is not None and n_train < len(alive_indices):
-        split_frame_idx = alive_indices[n_train]  # 测试集第一帧的原始索引
-        split_time = split_frame_idx / sfreq      # 相对 sample_start 的时间
+        split_frame_idx = alive_indices[n_train]  # original index of the first test frame
+        split_time = split_frame_idx / sfreq      # time relative to sample_start
         onset_list.append(split_time)
         duration_list.append(0.0)
         description_list.append('TRAIN_TEST_SPLIT')
     
-    # 3. 标注 selection 缺失的连续片段 (valid_mask 中 False 的连续段)
+    # 3. Mark contiguous segments missing from selection (contiguous False runs in valid_mask)
     if alive_indices is not None:
-        # 将 alive_indices 转换为 set 以便快速查找
+        # Convert alive_indices to a set for fast lookup
         alive_set = set(alive_indices)
         n_total = len(valid_mask)
         
-        # 找到所有缺失帧的连续区间
+        # Find all contiguous intervals of missing frames
         in_gap = False
         gap_start = 0
         
-        for i in range(n_total + 1):  # +1 是为了处理末尾的 gap
+        for i in range(n_total + 1):  # +1 to handle a trailing gap
             if i < n_total and i not in alive_set:
                 if not in_gap:
                     in_gap = True
                     gap_start = i
             else:
                 if in_gap:
-                    # 结束一个 gap
-                    gap_end = i  # 开区间 [gap_start, gap_end)
+                    # End a gap
+                    gap_end = i  # half-open interval [gap_start, gap_end)
                     onset_time = gap_start / sfreq
                     duration = (gap_end - gap_start) / sfreq
                     if duration > 0:
@@ -333,7 +333,7 @@ def get_annotations_for_edf(
                         description_list.append('BAD_SELECTION')
                     in_gap = False
     
-    # 4. 如果没有任何标注，添加一个占位标注 (mne 要求非空)
+    # 4. Add a placeholder annotation if none exist (mne requires non-empty)
     if len(onset_list) == 0:
         onset_list.append(0.0)
         duration_list.append(0.0)
@@ -343,7 +343,7 @@ def get_annotations_for_edf(
         onset=np.array(onset_list),
         duration=np.array(duration_list),
         description=np.array(description_list),
-        orig_time=0.0,  # 相对于 sample_start
+        orig_time=0.0,  # relative to sample_start
     )
 
 
@@ -396,7 +396,7 @@ def export_pred(
         r_ts = d['r_ts']
         valid_mask = d['valid_mask']
         
-        # 将 NaN 转换为 EDF 可用的值 (用0表示NaN)
+        # Convert NaN to an EDF-safe value (0 represents NaN)
         y_true_export = np.nan_to_num(y_true, nan=0)
         y_pred_export = np.nan_to_num(y_pred, nan=0)
         r_export = np.nan_to_num(r_ts, nan=0)
@@ -405,12 +405,12 @@ def export_pred(
         ch_types.extend(['misc', 'misc', 'misc'])
         data_rows.extend([y_true_export*1.5, y_pred_export*1.5 + 150, r_export * 150])
     
-    # 添加 train/test 标记通道
+    # Add train/test marker channels
 
     
     data_array = np.array(data_rows, dtype=np.float64)
     
-    # 创建 info
+    # Create info
     info = mne.create_info(
         ch_names=ch_names,
         sfreq=sfreq,
@@ -426,7 +426,7 @@ def export_pred(
     raw = mne.io.RawArray(data_array, info, verbose='CRITICAL')
     raw.set_annotations(annots, verbose='CRITICAL')
     
-    # 导出
+    # Export
     raw.export(path_edf, overwrite=True, verbose='CRITICAL')
     print(f'✅ Exported to {path_edf}')
 
@@ -494,7 +494,7 @@ def pls_joint(
     fname_weights = path_out / f'weights_{block}_{joint}{tag}.h5'    
 
     if fname_model.exists():
-        if if_export:   # 只有导出才需要返回结果
+        if if_export:   # only need to return results when exporting
             saved = jl_load(fname_model)
             pls = saved.get('pls')
             sy = saved.get('sy', None)
@@ -753,11 +753,11 @@ def pls_joints(
             ) for joint in joints
         ]
 
-    # 导出 EDF
+    # Export EDF
     if if_export:
         fname_edf = path_out / f'pred_{block}{tag}.edf'
         if not fname_edf.exists():
-            # 汇总结果并构建 edf_data
+            # Aggregate results and build edf_data
             all_edf_data = {}
             all_y_train = []
             all_y_train_pred = []
@@ -771,7 +771,7 @@ def pls_joints(
                 if if_log_r:
                     print(f'  {joint}: train_r={res["r_train"]:.4f}, test_r={res["r_test"]:.4f}, all_r={res["r_all"]:.4f}')
                 
-                # 构建完整时间轴
+                # Build the full time axis
                 y_valid = np.concatenate([res['y_train'], res['y_test']])
                 y_pred_all = np.concatenate([res['y_train_pred'], res['y_test_pred']])
                 
@@ -785,7 +785,7 @@ def pls_joints(
                     y_all=df[joint].values
                 )
                 
-                # 计算滑动窗口 r
+                # Compute sliding-window r
                 window = int(window_s * sfreq)
                 step = max(1, int(window * (1 - overlap)))
                 r_ts = sliding_r_with_valid_mask(
@@ -799,7 +799,7 @@ def pls_joints(
                 full_data['r_ts'] = r_ts
                 all_edf_data[joint] = full_data
                 
-                # 收集用于统计的 y
+                # Collect y for statistics
                 all_y_train.append(res['y_train'])
                 all_y_train_pred.append(res['y_train_pred'])
                 all_y_test.append(res['y_test'])
@@ -813,14 +813,14 @@ def pls_joints(
                 start_time = bdf_start_time + timedelta(seconds=float(sample_start))
                 start_time = start_time.replace(tzinfo=datetime.timezone.utc)
             except Exception as e:
-                print(f'无法获取真实起始时间: {e}')
+                print(f'cannot obtain the true start time: {e}')
                 start_time = None
                 sample_start = 0.0            
             
-            # 获取原始 annotations
+            # Get the original annotations
             raw_annotations = import_annots(block=block)
             
-            # 将 annotations 的 onset 转换为相对于 raw 的时间（秒）
+            # Convert annotation onsets to time relative to raw (seconds)
             raw_annotations = mne.Annotations(
                 onset=raw_annotations.onset - sample_start,
                 duration=raw_annotations.duration,
@@ -1099,7 +1099,7 @@ def stat_r(data, ctrl_group=None):
         for block in import_blocks():
             monkey = block[:1]
 
-            # 计算Low High分别和All组的配对t检验
+            # Compute paired t-tests of Low and High vs the All group
             for group in groups:
                 if group == ctrl_group:
                     continue
