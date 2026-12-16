@@ -12,7 +12,7 @@ import numpy as np
 from joblib import Parallel, delayed, dump, load as jl_load
 
 from bmi_free.io import (
-    import_annots, blocks, import_block_info, import_joints, import_fps,
+    import_annots, blocks, import_data_info, import_joints, import_fps,
     path as data_path, import_onsets, get_bdf_start_time, import_ecog_prep, import_miss_annots
 )
 from bmi_free.features import (

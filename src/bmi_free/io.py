@@ -99,7 +99,7 @@ def import_camera_info():
     pandas.DataFrame
         Camera information table, with the sn column as str type.
     """
-    df = pd.read_excel(path['config'] / 'camera_info.xlsx', index_col=0, dtype={'sn': str}) 
+    df = pd.read_csv(path['config'] / 'camera_info.csv', index_col=0, dtype={'sn': str}) 
     return df
 
 def import_fps(block, monkey=None, stage='quan'):
@@ -131,7 +131,7 @@ def import_fps(block, monkey=None, stage='quan'):
         df_quan, _, _ = import_cartesian_quan(block=block)
         fps = (df_quan.shape[0] - 1) / (df_quan.index[-1] - df_quan.index[0])       
     elif stage == 'update':
-        fps = import_block_info(block, if_select=False)['fps']
+        fps = import_data_info(block, if_select=False)['fps']
     elif stage == 'setting':
         fps = 30
     else:
@@ -192,9 +192,9 @@ def import_aligned_timestamps(block, monkey=None):
     df_timestamps = df_timestamps - df_timestamps.min(axis=None)
     return df_timestamps
 
-def import_block_info(block=None, if_select=True):
+def import_data_info(block=None, if_select=True):
     """
-    Import the block info table.
+    Import the data info table.
 
     Parameters
     ----------
@@ -207,9 +207,9 @@ def import_block_info(block=None, if_select=True):
     Returns
     -------
     pandas.DataFrame or pandas.Series
-        The block info table, or a single row.
+        The data info table, or a single row.
     """
-    df = pd.read_excel(path['config'] / 'block_info.xlsx', index_col=0)
+    df = pd.read_csv(path['config'] / 'data_info.csv', index_col=0)
 
     if if_select:
         df = df.query('selected == 1')
@@ -284,7 +284,7 @@ def import_elec_loc(postfix='_64_20250606'):
     pandas.DataFrame
         Electrode location table.
     """
-    df_elec_loc = pd.read_excel(path['config'] / f'elec_loc{postfix}.xlsx', index_col=0)
+    df_elec_loc = pd.read_csv(path['config'] / f'elec_loc{postfix}.csv', index_col=0)
 
     return df_elec_loc
 

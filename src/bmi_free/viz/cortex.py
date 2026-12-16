@@ -126,11 +126,11 @@ def build_montage(
         return mne.channels.read_dig_fif(str(cache_path))
 
     if elec_xlsx is None:
-        elec_xlsx = _ELEC_LOC_PATH / f"elec_loc_{version}.xlsx"
+        elec_xlsx = _ELEC_LOC_PATH / f"elec_loc_{version}.csv"
     if elec_pdf is None:
         elec_pdf = _DEFAULT_ELECTRODES
 
-    df_loc = pd.read_excel(str(elec_xlsx), index_col="label")
+    df_loc = pd.read_csv(str(elec_xlsx), index_col="label")
 
     loc_3d = df_loc[["r", "a", "s"]].values.astype(np.float64)
     theta = np.radians(pitch_deg)
