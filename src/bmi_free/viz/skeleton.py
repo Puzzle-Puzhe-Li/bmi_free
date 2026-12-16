@@ -1,48 +1,61 @@
 """
 skeleton.py
 -----------
-骨架可视化模块。通过 MATLAB Engine API for Python 调用本目录下 skeleton/
-子目录中的 plot_skeleton.m，画风与 viz_kinetics.m 保持一致。
+Skeleton visualization module. It calls plot_skeleton.m in the skeleton/
+subdirectory next to this file through the MATLAB Engine API for Python,
+keeping the drawing style consistent with viz_kinetics.m.
 
-只有两个公开接口:
-    - plot_skeleton_grid(coor, ...)      单帧 / 多帧网格子图（单帧是特例）
-    - plot_skeleton_animation(coor, ...) 多帧导出视频
+There are only two public interfaces:
+    - plot_skeleton_grid(coor, ...)      single-frame / multi-frame grid
+                                         subplots (single frame is a special
+                                         case)
+    - plot_skeleton_animation(coor, ...) export multiple frames to video
 
-依赖:
-    1. 本机已安装 MATLAB。
-    2. 安装 MATLAB Engine API for Python，二选一:
-         a) pip install matlabengine   （需与本地 MATLAB 版本匹配）
+Dependencies:
+    1. MATLAB is installed on this machine.
+    2. Install the MATLAB Engine API for Python, one of:
+         a) pip install matlabengine   (must match the local MATLAB version)
          b) cd "<matlabroot>/extern/engines/python" && python setup.py install
-    3. 本文件所在目录下需要有 skeleton/ 子目录，里面放置随本文件一并
-       提供的 plot_skeleton.m（'grid'/'animation' 两个功能合并在这一个
-       文件里，通过第一个参数 mode 分发，因为 MATLAB 的函数文件只有
-       第一个函数能被外部直接调用）。
+    3. A skeleton/ subdirectory must exist next to this file, containing the
+       plot_skeleton.m provided with this file (the 'grid'/'animation' two
+       functions are merged into this one file and dispatched by the first
+       argument mode, because MATLAB can only call the first function of a
+       function file directly from outside).
 
-输入约定:
+Input conventions:
     coor : pd.DataFrame
-        - index : 时间（帧序号或时间戳）
-        - columns : pd.MultiIndex，level-0 = joint name，level-1 = dim（'x','y','z' 或其他名称）
-        - 取前3个 dim 作为空间坐标（不要求 dim 必须叫 xyz）
+        - index : time (frame number or timestamp)
+        - columns : pd.MultiIndex, level-0 = joint name, level-1 = dim
+          ('x','y','z' or other names)
+        - the first 3 dims are taken as spatial coordinates (the dims are not
+          required to be named xyz)
 
-skeleton 连接关系由 import_skeleton_config() 读取，
-内部自动从 edges 中检测三角面（三条边构成闭合三角的情况），
-不再需要手动定义 tets。
+The skeleton connectivity is read by import_skeleton_config(); triangle faces
+(three edges forming a closed triangle) are detected automatically from the
+edges, so there is no need to define tets manually.
 
-plot_skeleton_grid 的 indices 参数决定绘制形态（对应"矩阵维度"）:
-    - 单个 int / label（非 list）      : 单帧 —— 一个子图（1x1 网格）
-    - 扁平 list[int|label] 或 None    : 多帧 —— 自动或按 shape 排成网格
-    - 嵌套 list[list[int|label]]      : 多帧 —— 直接按嵌套结构指定网格排布
-                                        （每个子 list 是网格的一行，各行
-                                        长度需一致），忽略 shape 参数
+The indices argument of plot_skeleton_grid determines the drawing form
+(corresponding to "matrix dimensionality"):
+    - a single int / label (not a list)   : single frame — one subplot (1x1 grid)
+    - a flat list[int|label] or None      : multi-frame — arranged into a grid
+                                            automatically or by shape
+    - a nested list[list[int|label]]      : multi-frame — grid layout given
+                                            directly by the nested structure
+                                            (each sub-list is one row of the
+                                            grid; rows must have equal
+                                            length), shape is ignored
 
-笼子组件 (show_floor / show_poles / show_walls):
-    默认均为 False。打开后会画出训练笼的地面网格 / 爬杆 / 墙壁，
-    坐标取自 viz_kinetics.m 中被注释掉的对应代码块，是固定的实验装置尺寸。
+Cage components (show_floor / show_poles / show_walls):
+    All default to False. When enabled, the floor grid / climbing poles /
+    walls of the training cage are drawn; the coordinates come from the
+    commented-out corresponding code block in viz_kinetics.m and are fixed
+    experimental-apparatus dimensions.
 
-视角 (view):
-    None（默认）: MATLAB 用 (150, 10)（即原脚本默认视角）。
-    (az, el)    : 沿用 MATLAB view(az, el) 的定义
-                  （az: 绕 Z 轴方位角；el: 相对 XY 平面仰角）。
+View:
+    None (default): MATLAB uses (150, 10) (the original script default view).
+    (az, el)      : follows MATLAB view(az, el) definition
+                    (az: azimuth around the Z axis; el: elevation relative to
+                    the XY plane).
 """
 
 import itertools
@@ -68,19 +81,21 @@ from bmi_free.io import import_skeleton_config, import_pc
 
 def _coor_row_to_V(row):
     """
-    将 coor 的单行转为 [N_joint, 3] 的 numpy 数组。
+    Convert a single row of coor into an [N_joint, 3] numpy array.
 
-    取每个 joint 的前 3 个 dim 作为空间坐标，dim 名称不限。
+    Take the first 3 dims of each joint as spatial coordinates, regardless of
+    dim names.
 
     Parameters
     ----------
     row : pandas.Series or pandas.DataFrame
-        单行或多行坐标数据，MultiIndex 列索引 (joint, dim)。
+        Single- or multi-row coordinate data, with MultiIndex columns
+        (joint, dim).
 
     Returns
     -------
     numpy.ndarray, shape (N_joint, 3)
-        关节空间坐标数组。
+        Joint spatial-coordinate array.
     """
     if isinstance(row, pd.DataFrame):
         return row.values[:, :3].astype(float)    
@@ -94,17 +109,17 @@ def _coor_row_to_V(row):
 
 def _row_joints(row):
     """
-    从 coor 行中提取关节名称列表。
+    Extract the joint-name list from a coor row.
 
     Parameters
     ----------
     row : pd.Series or pd.DataFrame
-        单行或多行坐标数据。
+        Single- or multi-row coordinate data.
 
     Returns
     -------
     list of str
-        关节名称列表。
+        Joint-name list.
     """
     if isinstance(row, pd.DataFrame):
         return row.index.tolist()
@@ -112,23 +127,23 @@ def _row_joints(row):
 
 def _names_to_indices(name_pairs, joints, verbose=False):
     """
-    将关节名称对列表转为 0-based 整数索引矩阵。
+    Convert a joint-name-pair list into a 0-based integer index matrix.
 
-    任意一个 joint 不在 joints 里则跳过该条。
+    Skip an entry if any of its joints is not in joints.
 
     Parameters
     ----------
     name_pairs : list of list of str
-        关节名称对列表，如 [['Shoulder', 'Elbow'], ...]。
+        Joint-name-pair list, e.g. [['Shoulder', 'Elbow'], ...].
     joints : list of str
-        所有关节名称列表。
+        The full joint-name list.
     verbose : bool
-        若 True，打印跳过的条目。
+        If True, print skipped entries.
 
     Returns
     -------
     numpy.ndarray, shape (M, 2)
-        整数索引矩阵；M ≤ len(name_pairs)。
+        Integer index matrix; M ≤ len(name_pairs).
     """
     joint_index = {name: i for i, name in enumerate(joints)}
     result = []
@@ -147,17 +162,19 @@ def _names_to_indices(name_pairs, joints, verbose=False):
 
 def _find_triangles(edge_idx):
     """
-    从边索引矩阵中自动检测所有三角面（三条边两两相连构成闭合三角）。
+    Automatically detect all triangle faces from an edge-index matrix (three
+    edges connected pairwise forming a closed triangle).
 
     Parameters
     ----------
     edge_idx : numpy.ndarray, shape (N, 2)
-        边索引矩阵。
+        Edge-index matrix.
 
     Returns
     -------
     numpy.ndarray, shape (M, 3)
-        三角面索引矩阵；若无三角面则返回空数组 shape (0, 3)。
+        Triangle-face index matrix; an empty array of shape (0, 3) if there
+        are no triangles.
     """
     edge_set = set(map(tuple, np.sort(edge_idx, axis=1).tolist()))
     nodes = np.unique(edge_idx)
@@ -176,20 +193,22 @@ def _find_triangles(edge_idx):
 
 def _pad_bounds(bounds, pad=0.2):
     """
-    将 bounds 向四周扩展，避免点球体和线宽在视口边缘溢出。
+    Expand bounds outward so point spheres and line widths do not overflow
+    the viewport edges.
 
     Parameters
     ----------
     bounds : list of float, length 6
-        [xmin, xmax, ymin, ymax, zmin, zmax]。
+        [xmin, xmax, ymin, ymax, zmin, zmax].
     pad : float
-        相对于各轴跨度的扩展比例，默认 0.2。
-        若某轴跨度为 0（退化情况），则用其他轴平均跨度的 pad 倍兜底。
+        Expansion ratio relative to each axis span, default 0.2. If an axis
+        span is 0 (degenerate), fall back to pad times the mean span of the
+        other axes.
 
     Returns
     -------
     list of float, length 6
-        扩展后的 bounds。
+        The expanded bounds.
     """
     xmin, xmax, ymin, ymax, zmin, zmax = bounds
     spans = np.array([xmax - xmin, ymax - ymin, zmax - zmin], dtype=float)
@@ -201,19 +220,19 @@ def _pad_bounds(bounds, pad=0.2):
 
 def _compute_bounds(Vs):
     """
-    给定顶点数组列表，返回各帧的 bounds 以及全局 bounds。
+    Given a list of vertex arrays, return per-frame bounds and global bounds.
 
     Parameters
     ----------
     Vs : list of numpy.ndarray
-        各帧顶点数组，每个 shape (N_joint, 3)。
+        Vertex array for each frame, each of shape (N_joint, 3).
 
     Returns
     -------
     per_bounds : list of list of float
-        各帧的 [xmin, xmax, ymin, ymax, zmin, zmax]。
+        [xmin, xmax, ymin, ymax, zmin, zmax] for each frame.
     global_bounds : list of float
-        全局 [xmin, xmax, ymin, ymax, zmin, zmax]。
+        Global [xmin, xmax, ymin, ymax, zmin, zmax].
     """
     per_bounds = []
     for V in Vs:
@@ -232,28 +251,30 @@ def _compute_bounds(Vs):
 
 def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
     """
-    解析 bounds 参数，返回统一的 [xmin, xmax, ymin, ymax, zmin, zmax] 格式。
+    Parse the bounds argument and return the unified
+    [xmin, xmax, ymin, ymax, zmin, zmax] format.
 
-    参数
-    ----
+    Parameters
+    ----------
     bounds : str | list
-        - 'auto' : 自动根据数据计算范围
-        - 'cage' : 使用笼子固定范围 [[0,70], [0,100], [0,100]]
-        - '{joint}_center' : 以指定关节为中心（该关节在所有帧上的平均位置），
-                              三轴各自向外扩展，scale=1.0 时恰好包住所有帧
-                              所有关节点。例如 'Sacrum_center'。
-        - [[xmin,xmax], [ymin,ymax], [zmin,zmax]] : 3x2 矩阵
-        - [min, max] : 1x2 矩阵，三轴共用
+        - 'auto' : compute the range automatically from the data
+        - 'cage' : use the fixed cage range [[0,70], [0,100], [0,100]]
+        - '{joint}_center' : centered on the given joint (its mean position
+                             across all frames), expanding each axis outward;
+                             at scale=1.0 it exactly encloses all joints of
+                             all frames, e.g. 'Sacrum_center'.
+        - [[xmin,xmax], [ymin,ymax], [zmin,zmax]] : 3x2 matrix
+        - [min, max] : 1x2 matrix, shared by all three axes
     Vs : list of [N_joint, 3]
-        所有帧的顶点数据
+        Vertex data for all frames.
     bound_scale : str
-        范围缩放表达式，如 '+5', '-5', '*1.5'
+        Range-scaling expression, e.g. '+5', '-5', '*1.5'.
     joints : list[str] | None
-        关节名称列表，与 Vs 里每帧的行顺序一一对应；使用 '{joint}_center'
-        语法时必须提供。
+        Joint-name list, one-to-one with the row order of each frame in Vs;
+        required when using '{joint}_center' syntax.
 
-    返回
-    ----
+    Returns
+    -------
     bounds : [xmin, xmax, ymin, ymax, zmin, zmax]
     """
     if isinstance(bounds, str):
@@ -340,8 +361,8 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
 
 def _select_frames(coor, indices):
     """
-    根据 indices（int 位置或 label 的扁平 list，或 None）从 coor 里选出若干行。
-    返回 (rows, row_labels)。
+    Select rows from coor based on indices (a flat list of int positions or
+    labels, or None). Return (rows, row_labels).
     """
     if indices is None:
         rows = [coor.iloc[i] for i in range(len(coor))]
@@ -359,7 +380,7 @@ def _select_frames(coor, indices):
 
 
 def _grid_shape(n, shape):
-    """确定网格 (n_rows, n_cols)，None 时自动按接近正方形排布。"""
+    """Determine the grid (n_rows, n_cols); when None, auto-arrange into a near-square."""
     if shape is None:
         n_cols = math.ceil(math.sqrt(n))
         n_rows = math.ceil(n / n_cols)
@@ -374,8 +395,9 @@ def _grid_shape(n, shape):
 
 
 def _is_nested(indices):
-    """indices 是否是"嵌套 list"（每个元素本身又是一个 list/tuple/ndarray），
-    代表调用方直接指定了网格排布。"""
+    """Whether indices is a "nested list" (each element is itself a
+    list/tuple/ndarray), meaning the caller directly specified the grid
+    layout."""
     if indices is None:
         return False
     if isinstance(indices, np.ndarray):
@@ -389,16 +411,20 @@ def _is_nested(indices):
 
 def _normalize_frame_selection(coor, indices, shape):
     """
-    根据 indices 的结构自动判断绘制形态，返回 (rows, labels, n_rows, n_cols, is_single)。
+    Determine the drawing form automatically from the structure of indices
+    and return (rows, labels, n_rows, n_cols, is_single).
 
-    - indices 是单个 int/label（不是 list/tuple/ndarray）：
-        单帧，1x1 网格（对应"2维矩阵"语义：一帧的 V 是 N x 3）。
-    - indices 是扁平 list（或 None，取全部行）：
-        多帧，按 shape 或自动排成网格（对应"3维矩阵"语义：V_all 是 T x N x 3）。
-    - indices 是嵌套 list[list[...]]：
-        多帧，直接按嵌套结构指定网格排布，每个子 list 是网格的一行，
-        各行长度需一致（对应"4维矩阵"语义：网格是 n_rows x n_cols x N x 3），
-        忽略 shape 参数。
+    - indices is a single int/label (not list/tuple/ndarray):
+        single frame, 1x1 grid ("2D matrix" semantics: one frame's V is
+        N x 3).
+    - indices is a flat list (or None, all rows):
+        multi-frame, arranged into a grid by shape or automatically
+        ("3D matrix" semantics: V_all is T x N x 3).
+    - indices is a nested list[list[...]]:
+        multi-frame, grid layout given directly by the nested structure,
+        each sub-list is one row of the grid, all rows must have equal length
+        ("4D matrix" semantics: the grid is n_rows x n_cols x N x 3), shape
+        is ignored.
     """
     if indices is not None and not isinstance(indices, (list, tuple, np.ndarray)):
         rows, labels = _select_frames(coor, [indices])
@@ -436,7 +462,7 @@ _MATLAB_ENGINE = None
 
 
 def _get_matlab_engine():
-    """懒启动并返回全局唯一的 MATLAB engine 实例。"""
+    """Lazily start and return the single global MATLAB engine instance."""
     global _MATLAB_ENGINE
     if _MATLAB_ENGINE is None:
         try:
@@ -456,7 +482,8 @@ def _get_matlab_engine():
 
 
 def close_matlab_engine():
-    """手动关闭并释放当前 MATLAB engine 会话（如需彻底结束 MATLAB 进程时调用）。"""
+    """Manually close and release the current MATLAB engine session (call this
+    when you need to fully terminate the MATLAB process)."""
     global _MATLAB_ENGINE
     if _MATLAB_ENGINE is not None:
         try:
@@ -467,8 +494,9 @@ def close_matlab_engine():
 
 def _display_matlab_figure(eng, fig_handle, img_format="png", dpi=150):
     """
-    把 MATLAB 图窗导出为临时图片文件，在 notebook 中内联显示后删除该临时文件。
-    不影响 save_as 指定的 .fig 文件（那是另一份、会持久保留）。
+    Export a MATLAB figure window to a temporary image file, display it inline
+    in the notebook, then delete the temporary file. This does not affect the
+    .fig file specified by save_as (that is a separate, persistent file).
     """
     from IPython.display import display, Image, SVG
 
@@ -493,17 +521,17 @@ def _display_matlab_figure(eng, fig_handle, img_format="png", dpi=150):
 
 def _to_matlab_view(view):
     """
-    将 Python view 列表转换为 MATLAB double 数组。
+    Convert a Python view list into a MATLAB double array.
 
     Parameters
     ----------
     view : list or None
-        视角参数列表。
+        The view-parameter list.
 
     Returns
     -------
     matlab.double
-        MATLAB 兼容的 double 数组。
+        A MATLAB-compatible double array.
     """
     import matlab
     return matlab.double(list(view)) if view is not None else matlab.double([])
@@ -511,17 +539,17 @@ def _to_matlab_view(view):
 
 def _to_matlab_idx(idx_arr):
     """
-    将 0-based numpy 索引矩阵转换为 1-based MATLAB double 数组。
+    Convert a 0-based numpy index matrix into a 1-based MATLAB double array.
 
     Parameters
     ----------
     idx_arr : numpy.ndarray
-        0-based 索引矩阵。
+        The 0-based index matrix.
 
     Returns
     -------
     matlab.double
-        1-based MATLAB 索引数组；空则返回 matlab.double([])。
+        A 1-based MATLAB index array; returns matlab.double([]) if empty.
     """
     import matlab
     return matlab.double((idx_arr + 1).tolist()) if len(idx_arr) else matlab.double([])
@@ -557,62 +585,72 @@ def plot_skeleton_grid(
     **kwargs,
 ):
     """
-    绘制骨架图：单帧或多帧网格子图，单帧只是"网格恰好是 1x1"的特例。
+    Draw a skeleton figure: a single frame or a multi-frame grid of subplots.
+    A single frame is just the special case where the grid is exactly 1x1.
 
     Parameters
     ----------
     coor : pandas.DataFrame
-        骨架坐标表，index = 帧（行），columns = MultiIndex(joint, dim)。
+        Skeleton coordinate table; index = frame (row),
+        columns = MultiIndex(joint, dim).
     indices : int, label, list, list[list], or None
-        决定绘制形态：
-        - 单个 int / label            : 单帧（一个子图）
-        - 扁平 list（或 None=全部行）  : 多帧，按 shape 或自动排成网格
-        - 嵌套 list[list[...]]        : 多帧，直接按嵌套结构指定网格排布
-          （每个子 list 是网格的一行，各行长度需一致），此时忽略 shape
+        Determines the drawing form:
+        - single int / label            : single frame (one subplot)
+        - flat list (or None = all rows): multi-frame, arranged into a grid
+          by shape or automatically
+        - nested list[list[...]]        : multi-frame, the grid layout is
+          given directly by the nested structure (each sub-list is one row of
+          the grid, all rows must have equal length); shape is ignored.
     shape : tuple of (int, int) or None
-        扁平多帧场景下的子图网格 (n_rows, n_cols)；None 则自动按接近
-        正方形排布。对嵌套 indices 无效（网格形状由嵌套结构决定）。
+        Subplot grid (n_rows, n_cols) for the flat multi-frame case; None
+        auto-arranges into a near-square. Ignored for nested indices (the
+        grid shape is determined by the nested structure).
     edges : list or None
-        骨架连接关系；None 则自动调用 import_skeleton_config()。
+        Skeleton connection relationships; None auto-calls
+        import_skeleton_config().
     titles : list of str or None
-        每个子图的标题列表，长度需与帧数一致；None 时多帧用帧 index 值
-        作标题，单帧不加标题。
+        Title list for each subplot, length must match the number of frames;
+        None uses frame index values as titles for multi-frame and no title
+        for a single frame.
     bounds : str or list, default 'auto'
-        坐标轴范围控制：
-        - 'auto' : 自动根据数据范围计算
-        - 'cage' : 使用笼子固定范围 [[0,70], [0,100], [0,100]]
-        - [[xmin,xmax], [ymin,ymax], [zmin,zmax]] : 3x2 矩阵分别指定
-        - [min, max] : 1x2 矩阵，三轴共用此范围
-        所有子图共用同一个（padding 后的）范围。
+        Axis range control:
+        - 'auto' : compute automatically from the data range
+        - 'cage' : use the fixed cage range [[0,70], [0,100], [0,100]]
+        - [[xmin,xmax], [ymin,ymax], [zmin,zmax]] : 3x2 matrix per axis
+        - [min, max] : 1x2 matrix, shared by all three axes
+        All subplots share the same (padded) range.
     bound_scale : str, default '*1.1'
-        范围缩放表达式，以当前范围中心为原点：'+5' / '-5' / '*1.5'。
+        Range-scaling expression relative to the current range center:
+        '+5' / '-5' / '*1.5'.
     save_as : str or None
-        指定则把图窗保存为 .fig 文件（可在 MATLAB 里重新打开、继续交互式
-        旋转/编辑）；默认 None，不保存。
+        If given, save the figure window as a .fig file (reopenable in MATLAB
+        for continued interactive rotation/editing); default None, no save.
     show : bool
-        默认 True。把图窗导出为一张临时图片，在 notebook 里内联显示后
-        立即删除该临时图片文件（不影响 save_as 保留的 .fig）。
+        Default True. Export the figure window to a temporary image, display
+        it inline in the notebook, then delete the temporary image file
+        immediately (does not affect the .fig retained by save_as).
     img_format : {'png', 'svg'}
-        show=True 时内联显示用的图片格式，默认 'png'。
+        Image format for inline display when show=True, default 'png'.
     dpi : int
-        img_format='png' 时的导出分辨率，默认 150。
+        Export resolution when img_format='png', default 150.
     subplot_size : tuple of (int, int)
-        多子图时，每个子图的像素尺寸 (width, height)，用于设置图窗大小。
+        Pixel size (width, height) of each subplot in the multi-subplot case,
+        used to set the figure size.
     **kwargs
-        转发给 MATLAB plot_skeleton 的额外参数，如 show_floor、show_poles、
-        show_walls、show_axis、visible、view、face_color、face_alpha、
-        edge_color、line_width 等。
+        Extra arguments forwarded to MATLAB plot_skeleton, e.g. show_floor,
+        show_poles, show_walls, show_axis, visible, view, face_color,
+        face_alpha, edge_color, line_width, etc.
 
     Returns
     -------
     matlab.engine.MatlabEngine figure handle
-        MATLAB 图窗句柄，可继续传给 eng.savefig 等。
+        MATLAB figure handle; can be passed on to eng.savefig, etc.
 
     Examples
     --------
-    >>> plot_skeleton_grid(coor, indices=46910)                       # 单帧
+    >>> plot_skeleton_grid(coor, indices=46910)                       # single frame
     >>> plot_skeleton_grid(coor, indices=[0, 10, 20, 30], shape=(2, 2))
-    >>> plot_skeleton_grid(coor, indices=[[0, 1, 2], [3, 4, 5]])       # 显式 2x3 网格
+    >>> plot_skeleton_grid(coor, indices=[[0, 1, 2], [3, 4, 5]])       # explicit 2x3 grid
     >>> plot_skeleton_grid(coor.iloc[::50], show_floor=True)
     """
 
@@ -633,7 +671,7 @@ def plot_skeleton_grid(
         edges = import_skeleton_config()
 
     if isinstance(coor, pd.DataFrame) and not isinstance(coor.columns, pd.MultiIndex):
-        # coor 本身就是一帧的关节坐标（index=joint, columns=dim），如 df_pc[session]
+        # coor 本身就是一帧的关节坐标（index=joint, columns=dim），如 df_pc[block]
         rows, labels, n_rows, n_cols, is_single = [coor], [None], 1, 1, True
     else:
         rows, labels, n_rows, n_cols, is_single = _normalize_frame_selection(coor, indices, shape)
@@ -716,42 +754,48 @@ def plot_skeleton_animation(
     **kwargs,
 ):
     """
-    渲染逐帧动画并导出为视频。
+    Render a frame-by-frame animation and export it as a video.
 
-    一次性把全部帧传给 MATLAB，由 MATLAB 内部循环更新图形对象并写视频
-    （与原 viz_kinetics.m 的 plotAnimation 逻辑一致），因此整段动画只需
-    一次 MATLAB Engine 调用，效率较高。
+    Pass all frames to MATLAB at once; MATLAB loops internally to update the
+    graphics objects and write the video (consistent with the plotAnimation
+    logic in the original viz_kinetics.m), so the whole animation needs only
+    one MATLAB Engine call, which is efficient.
 
-    注意：帧数很大时（数万帧级别），一次性传输 + 写视频耗时会比较长，
-    请预留时间，或先用 coor.iloc[a:b] 截取需要的片段再调用。
+    Note: when the frame count is very large (tens of thousands of frames),
+    the one-shot transfer plus video writing takes a long time; allow enough
+    time, or first slice the needed segment with coor.iloc[a:b] before
+    calling.
 
     Parameters
     ----------
     coor : pandas.DataFrame
-        要渲染的帧序列（建议传入已截取好的片段，如 coor.iloc[2400:2700]）。
+        Frame sequence to render (recommended to pass a pre-sliced segment,
+        e.g. coor.iloc[2400:2700]).
     edges : list or None
-        骨架连接关系；None 则自动调用 import_skeleton_config()。
+        Skeleton connection relationships; None auto-calls
+        import_skeleton_config().
     fps : int
-        帧率，默认 30。
+        Frame rate, default 30.
     filename : str
-        输出 mp4 文件路径。
+        Output mp4 file path.
     bounds : str or list, default 'auto'
-        坐标轴范围控制，含义同 plot_skeleton_grid；动画期间所有帧共用
-        同一个范围（基于全部待渲染帧的数据算好，保持固定不随帧变化）。
+        Axis range control, same meaning as plot_skeleton_grid; all frames
+        share the same range during the animation (computed once from all
+        frames to be rendered and kept fixed across frames).
     bound_scale : str, default '*1.1'
-        范围缩放表达式，含义同 plot_skeleton_grid。
+        Range-scaling expression, same meaning as plot_skeleton_grid.
     visible : bool
-        是否弹出 MATLAB 图窗，默认 True。
+        Whether to pop up the MATLAB figure window, default True.
     view : tuple or None
-        相机角度 (az, el)，None 用默认值。
+        Camera angle (az, el); None uses the default.
     show_floor : bool
-        是否画地面网格，默认 False。
+        Whether to draw the ground grid, default False.
     show_poles : bool
-        是否画训练笼爬杆，默认 False。
+        Whether to draw the training-cage climbing poles, default False.
     show_walls : bool
-        是否画墙壁网格与标签，默认 False。
+        Whether to draw the wall grid and labels, default False.
     show_axis : bool
-        是否画坐标轴刻度，默认 False。
+        Whether to draw axis ticks, default False.
 
     Examples
     --------
@@ -807,8 +851,9 @@ def plot_skeleton_animation(
 
 def compute_rdm(df: pd.DataFrame) -> np.ndarray:
     """
-    df: index是17个关节名(如Nose, Head, Neck...)，列是坐标(PC0, PC1, PC2...任意维度)。
-    返回: RDM的condensed vector (长度 = 17*16/2 = 136)
+    df: index is the 17 joint names (e.g. Nose, Head, Neck...), columns are
+    coordinates (PC0, PC1, PC2... any dimension).
+    Returns: condensed RDM vector (length = 17*16/2 = 136).
     """
     if len(df) != 17:
         raise ValueError(f"期望17个关节，但拿到了{len(df)}个")
@@ -817,8 +862,9 @@ def compute_rdm(df: pd.DataFrame) -> np.ndarray:
 
 def compute_rsa_similarity(df1: pd.DataFrame, df2: pd.DataFrame, method='spearman') -> dict:
     """
-    计算两个skeleton (df1, df2) 的RSA相似度。
-    df1, df2的index(关节名)顺序必须一致，列数可以不同(维度不需要一致)。
+    Compute the RSA similarity between two skeletons (df1, df2).
+    df1 and df2 must have the same index (joint-name) order, but the number
+    of columns may differ (dimensions need not match).
     """
     # 保证两边关节顺序对齐（按df1的顺序重排df2）
     df2 = df2.loc[df1.index]
@@ -834,11 +880,12 @@ def compute_rsa_similarity(df1: pd.DataFrame, df2: pd.DataFrame, method='spearma
 
 def get_triangular_faces(edges):
     """
-    从skeleton edges推导出所有三角形面(3个joint两两相连)。
-    这些三角形被视为身体上的"面"，用来检测其他edge是否穿过它们。
+    Derive all triangular faces (3 joints pairwise connected) from skeleton
+    edges. These triangles are treated as "faces" on the body, used to detect
+    whether other edges pass through them.
 
-    edges: [[a, b], [b, c], ...] 形式的边表
-    返回: list of (joint_a, joint_b, joint_c) 三元组
+    edges: edge table in [[a, b], [b, c], ...] form
+    Returns: list of (joint_a, joint_b, joint_c) triples.
     """
     G = nx.Graph()
     G.add_edges_from(edges)
@@ -853,8 +900,9 @@ def get_triangular_faces(edges):
 
 def segment_triangle_intersect(p0, p1, v0, v1, v2, epsilon=1e-8):
     """
-    Möller–Trumbore算法：判断线段 p0->p1 是否穿过三角形 v0,v1,v2。
-    返回 (是否相交, 交点坐标 or None)
+    Möller–Trumbore algorithm: determine whether the segment p0->p1 passes
+    through triangle v0, v1, v2.
+    Returns (intersects, intersection point or None).
     """
     d = p1 - p0
     edge1 = v1 - v0
@@ -885,15 +933,17 @@ def segment_triangle_intersect(p0, p1, v0, v1, v2, epsilon=1e-8):
 
 def compute_crossings(df, edges=None, epsilon=1e-8, return_details=False):
     """
-    计算skeleton中每条edge穿过了多少个(由skeleton自身推导出的)三角形面，
-    以及具体穿过的三角形和交点坐标。
+    Compute how many triangular faces (derived from the skeleton itself) each
+    edge of the skeleton passes through, along with the specific triangles and
+    intersection points.
 
-    df: index是joint名(Nose, Head...)，列是坐标(要求3维)
-    edges: 边表，默认调用import_skeleton_config()获取
+    df: index is joint names (Nose, Head...), columns are coordinates
+        (3 dimensions required)
+    edges: edge table; default uses import_skeleton_config()
 
-    返回:
-      summary: (int) 穿过次数
-      details: {edge(tuple): [{'triangle': (三点), 'point': 交点坐标}, ...]}
+    Returns:
+      summary: (int) crossing count
+      details: {edge(tuple): [{'triangle': (three points), 'point': intersection}, ...]}
     """
     if edges is None:
         edges = import_skeleton_config()
@@ -939,23 +989,25 @@ def compute_crossings(df, edges=None, epsilon=1e-8, return_details=False):
 
 def compute_skeleton_prop(df_pc, rdm_r=True, df_pc_vel=None, **kwargs):
     """
-    计算骨架属性指标（交叉次数、平均距离、RDM 相关系数）。
+    Compute skeleton property metrics (crossing count, mean distance, RDM
+    correlation coefficient).
 
     Parameters
     ----------
     df_pc : pandas.DataFrame
-        骨架主成分坐标，index 为关节名，列为 PC 维度。
+        Skeleton principal-component coordinates; index is joint names,
+        columns are PC dimensions.
     rdm_r : bool
-        若 True，计算与速度 PC 的 RDM 相关系数。
+        If True, compute the RDM correlation coefficient with velocity PCs.
     df_pc_vel : pandas.DataFrame, optional
-        速度 PC 数据；None 则自动调用 import_pc 加载。
+        Velocity PC data; None auto-calls import_pc to load.
     **kwargs
-        转发给 import_pc 的额外参数。
+        Extra arguments forwarded to import_pc.
 
     Returns
     -------
     pandas.Series
-        包含 n_cross、d、rdm_r（可选）等指标的序列。
+        A series containing metrics such as n_cross, d, and rdm_r (optional).
     """
     prop = {}
     n_cross = compute_crossings(df_pc)

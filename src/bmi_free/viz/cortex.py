@@ -876,26 +876,35 @@ def plot_topomap_grid(
 
 def color_elec(df, shrink=0.5, elev=-20, wrap=360, equalize=0.9):
     """
-    给电极分配 RGB 颜色：电极在 2D 展开面上绕质心一圈，映射为绕 RGB 立方体
-    黑白对角线（灰轴）一圈。
+    Assign RGB colours to electrodes: electrodes go around the centroid on the
+    2D flattened surface, mapped to a full turn around the black-white
+    diagonal (grey axis) of the RGB cube.
 
-    - 绕质心的角度  -> 绕灰轴的角度（色相）
-    - 距质心的距离  -> 离灰轴的距离（饱和度，rho=1 恰好落在立方体表面）
-    - 第三主成分    -> 沿灰轴的位置（明度，幅度由 lift 控制）
-    - 同一 (半球, 脑区) 内的电极先向组质心收缩，再计算颜色
-    - 仅用左半球计算，右半球按顺序镜像复用
+    - angle around centroid -> angle around the grey axis (hue)
+    - distance from centroid -> distance from the grey axis (saturation,
+      rho=1 lands exactly on the cube surface)
+    - third principal component -> position along the grey axis (lightness,
+      magnitude controlled by lift)
+    - electrodes within the same (hemisphere, region) are first contracted
+      toward the group centroid before computing colours
+    - only the left hemisphere is used; the right hemisphere mirrors and
+      reuses the colours in order
 
-    参数
-    ----
-    df : DataFrame，含 ['r', 'a', 's', 'region']，label 为索引或一列
-    shrink : 脑区内向质心收缩的比例，越大同区颜色越接近
-    rho_min : 最小饱和度比例，避免质心附近电极全是灰色
-    lift : 明度随第三主成分变化的幅度（0 表示固定中灰）
-    wrap : 色相覆盖的总角度（度），小于 360 可避免缺口两侧电极同色
+    Parameters
+    ----------
+    df : DataFrame, with ['r', 'a', 's', 'region'], label as index or a column
+    shrink : contraction ratio toward the centroid within a region; larger
+        makes colours within the same region closer
+    rho_min : minimum saturation ratio, to avoid all-grey electrodes near the
+        centroid
+    lift : magnitude of lightness change with the third principal component
+        (0 means fixed mid-grey)
+    wrap : total hue angle covered (degrees); less than 360 avoids electrodes
+        on either side of the gap having the same colour
 
-    返回
-    ----
-    dict {label: (R, G, B)}，取值 [0, 1]
+    Returns
+    -------
+    dict {label: (R, G, B)}, values in [0, 1]
     """
     df = df.copy().dropna()
 

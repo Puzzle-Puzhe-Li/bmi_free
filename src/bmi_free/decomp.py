@@ -171,22 +171,22 @@ from sklearn.decomposition import PCA
 # def compute_skeleton_res():
 #     df_pca_weights_list = []
 #     weights_list = []
-#     df_pc = pd.DataFrame(index=pd.MultiIndex.from_product([sessions, path['results'], joints], 
-#                                                         names=['Session', 'Group', 'Joint']), columns=['PC0', 'PC1', 'PC2'])
+#     df_pc = pd.DataFrame(index=pd.MultiIndex.from_product([blocks, path['results'], joints], 
+#                                                         names=['Block', 'Group', 'Joint']), columns=['PC0', 'PC1', 'PC2'])
 #     df_contrib = {'chan': [], 'freq': []}
 #     for p in path['results']:
 #         weights = load_weights(p, absolute=False, baseline=(None, None))
-#         freqs = weights[sessions[0]].freqs
-#         times = weights[sessions[0]].times
+#         freqs = weights[blocks[0]].freqs
+#         times = weights[blocks[0]].times
 
-#         for session in sessions:
+#         for block in blocks:
             
-#             W = weights[session].get_data()
+#             W = weights[block].get_data()
 #             n_joints, n_chans, n_freqs, n_times = W.shape
-#             freqs = weights[session].freqs
-#             times = weights[session].times
-#             chans = weights[session].ch_names
-#             # joints = weights[session].metadata['joint'].tolist()
+#             freqs = weights[block].freqs
+#             times = weights[block].times
+#             chans = weights[block].ch_names
+#             # joints = weights[block].metadata['joint'].tolist()
 #             W = W.transpose([0, 3, 1, 2]).reshape(-1, n_chans * n_freqs * n_times)
 
 #             # 初始化 PCA，n_components 指定保留的维度数
@@ -197,7 +197,7 @@ from sklearn.decomposition import PCA
 #             pca_weights = pca.components_.T        # shape: (feat, n_components)
 #             df_pca_weights = pd.DataFrame(pca_weights, index=pd.MultiIndex.from_product([chans, freqs, times], names=['Channel', 'Frequency', 'Time']), columns=range(pca.n_components))
 #             df_pca_weights = df_pca_weights.reset_index().melt(id_vars=['Channel', 'Frequency', 'Time'], var_name='PC', value_name='Weight')
-#             df_pca_weights['Monkey'] = session[0]
+#             df_pca_weights['Monkey'] = block[0]
 #             df_pca_weights_list.append(df_pca_weights)
 
 #             # 各主成分解释的方差比例
@@ -206,12 +206,12 @@ from sklearn.decomposition import PCA
 #             # 如果需要将 W 投影到低维空间
 #             W_reduced = pca.transform(W)           # shape: (sample, n_components)
 #             W_reduced = W_reduced[:, :3].reshape(n_joints, -1)
-#             # df_pc.loc[(session, p.name, joints), :] = pd.DataFrame(W_reduced, index=joints, columns=[f'PC{i}' for i in range(3)])
-#             df_pc.loc[(session, p, joints), :] = W_reduced
+#             # df_pc.loc[(block, p.name, joints), :] = pd.DataFrame(W_reduced, index=joints, columns=[f'PC{i}' for i in range(3)])
+#             df_pc.loc[(block, p, joints), :] = W_reduced
 
 #             # 绘制解释方差比例
 #             cu_var = np.cumsum(var)
-#             plt.plot(range(pca.n_components+1), [0]+cu_var.tolist(), marker='o', color=palette['monkey'][session[0]], label=session[0])
+#             plt.plot(range(pca.n_components+1), [0]+cu_var.tolist(), marker='o', color=palette['monkey'][block[0]], label=block[0])
 #             plt.xticks(range(0, pca.n_components, 2))
 #             plt.ylabel('Explained variance')
 #             plt.xlabel('Principal component')

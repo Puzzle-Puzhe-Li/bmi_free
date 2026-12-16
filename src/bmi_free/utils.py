@@ -7,23 +7,24 @@ from pathlib import Path
 
 def shuffle(X, dim, rng):
     """
-    对 X 的指定维度做打乱，每个样本 (axis 0) 独立使用不同的打乱方式。
+    Shuffle the given dimension of X, using an independent permutation for
+    each sample (axis 0).
 
     Parameters
     ----------
     X : numpy.ndarray
-        输入数组。
+        Input array.
     dim : int
-        要打乱的维度索引。
+        Index of the dimension to shuffle.
     rng : numpy.random.Generator
-        随机数生成器。
+        Random number generator.
 
     Returns
     -------
     X_shuffled : numpy.ndarray
-        打乱后的数组。
+        Shuffled array.
     perm_idx : numpy.ndarray
-        使用的排列索引，shape (N, size_d)。
+        Permutation indices used, shape (N, size_d).
     """
     X = np.moveaxis(X, dim, 1)          # -> (N, size_d, ...)
     N, size_d = X.shape[0], X.shape[1]
@@ -40,25 +41,28 @@ def shuffle(X, dim, rng):
 
 def select_epoch(epoch_start, epoch_end, annot_start, annot_end, remove_annot=True):
     """
-    根据标注区间筛选 epoch，返回与标注无重叠（或有重叠）的 epoch 索引。
+    Filter epochs by annotation intervals, returning indices of epochs that
+    do not overlap (or do overlap) with annotations.
 
     Parameters
     ----------
     epoch_start : array-like
-        各 epoch 的起始时间。
+        Start time of each epoch.
     epoch_end : array-like
-        各 epoch 的结束时间。
+        End time of each epoch.
     annot_start : array-like
-        各标注的起始时间。
+        Start time of each annotation.
     annot_end : array-like
-        各标注的结束时间。
+        End time of each annotation.
     remove_annot : bool
-        若 True，返回与标注无重叠的 epoch；若 False，返回与标注有重叠的 epoch。
+        If True, return epochs without overlap; if False, return epochs that
+        overlap with annotations.
 
     Returns
     -------
     tuple of numpy.ndarray
-        符合条件的 epoch 索引（元组格式，可直接用于 numpy 索引）。
+        Indices of matching epochs (tuple format, usable directly for numpy
+        indexing).
     """
 
     epoch_start = np.asarray(epoch_start)
@@ -80,19 +84,19 @@ def select_epoch(epoch_start, epoch_end, annot_start, annot_end, remove_annot=Tr
 
 def apply_transformation(cage_points, transformation_matrix):
     """
-    对 3D 点集施加齐次变换矩阵。
+    Apply a homogeneous transformation matrix to a set of 3D points.
 
     Parameters
     ----------
     cage_points : numpy.ndarray, shape (N, 3)
-        待变换的 3D 点坐标。
+        3D point coordinates to transform.
     transformation_matrix : numpy.ndarray, shape (4, 4)
-        齐次变换矩阵。
+        Homogeneous transformation matrix.
 
     Returns
     -------
     numpy.ndarray, shape (N, 3)
-        变换后的 3D 点坐标。
+        Transformed 3D point coordinates.
     """
     # 将cage_points转换为齐次坐标
     num_points = cage_points.shape[0]
@@ -110,9 +114,10 @@ def apply_transformation(cage_points, transformation_matrix):
 
 class Tag(dict):
     """
-    Tag 是一个有序 dict，键值对序列化为 _key[value] 格式。
-    
-    用法：
+    Tag is an ordered dict whose key-value pairs serialize to the _key[value]
+    format.
+
+    Usage:
         tag = Tag(ncomp=10, time_range=[-1, 0])
         str(tag)  # '_ncomp[10]_time_range[[-1, 0]]'
         Tag.from_str('_ncomp[10]_time_range[[-1, 0]]')  # Tag({'ncomp': 10, 'time_range': [-1, 0]})
@@ -141,17 +146,17 @@ class Tag(dict):
     
 def simp_idx(nums):
     """
-    将整数列表压缩为简洁的区间表示字符串。
+    Compress a list of integers into a concise interval representation string.
 
     Parameters
     ----------
     nums : iterable of int
-        整数列表。
+        List of integers.
 
     Returns
     -------
     str
-        压缩后的区间表示，如 '[1-3, 5, 7-9]'。
+        Compressed interval representation, e.g. '[1-3, 5, 7-9]'.
 
     Examples
     --------
@@ -172,21 +177,21 @@ def simp_idx(nums):
 
 def p2aster(pval, thresholds='Regular'):
     """
-    将 p 值转换为显著性星号标记。
+    Convert a p-value into a significance asterisk marker.
 
     Parameters
     ----------
     pval : float
-        p 值。
+        The p-value.
     thresholds : {'Regular', 'Loose'}
-        显著性阈值方案：
+        Significance threshold scheme:
         - 'Regular' : 0.001 → '***', 0.01 → '**', 0.05 → '*'
-        - 'Loose' : 额外包含 0.1 → '.'
+        - 'Loose' : additionally includes 0.1 → '.'
 
     Returns
     -------
     str
-        显著性标记，如 '***'、'**'、'*'、'.' 或 'n.s'。
+        Significance marker, e.g. '***', '**', '*', '.' or 'n.s'.
     """
     if thresholds == 'Regular':
         map = {0.001: '***', 0.01: '**', 0.05: '*'}

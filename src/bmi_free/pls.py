@@ -12,7 +12,7 @@ import numpy as np
 from joblib import Parallel, delayed, dump, load as jl_load
 
 from bmi_free.io import (
-    import_annots, sessions, import_session_info, import_joints, import_fps,
+    import_annots, blocks, import_block_info, import_joints, import_fps,
     path as data_path, import_onsets, get_bdf_start_time, import_ecog_prep, import_miss_annots
 )
 from bmi_free.features import (
@@ -36,29 +36,30 @@ def simp_pls_python(
     scale_y: bool = False,
 ) -> tuple:
     """
-    simp_pls 的 Python 纯复现版本（无需 MATLAB）。
+    Pure-Python reproduction of simp_pls (no MATLAB required).
 
     Parameters
     ----------
     X : numpy.ndarray, shape (T, n_channels, ...)
-        输入特征矩阵。
+        Input feature matrix.
     y : numpy.ndarray, shape (T, 1) or (T,)
-        目标变量。
+        Target variable.
     ncomp : int
-        PLS 成分数，默认 50。
+        Number of PLS components, default 50.
     train_frac : float
-        训练集比例（前段），默认 0.7。
+        Training-set fraction (the leading portion), default 0.7.
     scale_X : bool
-        是否对 X 做 z-score 标准化（用训练集统计量），默认 True。
+        Whether to z-score standardize X (using training-set statistics),
+        default True.
     scale_y : bool
-        是否对 y 做 z-score 标准化，默认 False。
+        Whether to z-score standardize y, default False.
 
     Returns
     -------
     b : numpy.ndarray
-        回归系数，shape 与 X[0] 相同。
+        Regression coefficients, with the same shape as X[0].
     r : float
-        测试集 Pearson 相关系数。
+        Test-set Pearson correlation coefficient.
     """
     orig_shape = X.shape[1:]
     T_total = X.shape[0]
@@ -99,20 +100,20 @@ def simp_pls_python(
 
 def zscore_feature(X):
     """
-    对特征矩阵沿时间轴做 z-score 标准化。
+    Z-score standardize the feature matrix along the time axis.
 
-    对每个 (channel, freq) 组合，将所有 (frame, time) 样本做 z-score，
-    忽略 NaN。
+    For each (channel, freq) combination, z-score all (frame, time) samples,
+    ignoring NaN.
 
     Parameters
     ----------
     X : numpy.ndarray, shape (n_frame, n_channel, n_time, n_freq)
-        输入特征矩阵。
+        Input feature matrix.
 
     Returns
     -------
     numpy.ndarray
-        标准化后的特征矩阵，shape 与输入相同。
+        Standardized feature matrix, with the same shape as the input.
     """
     # 假设 X_freq_time shape: (frame, channel, time, freq)
     n_frame, n_channel, n_time, n_freq = X.shape
@@ -137,33 +138,34 @@ def build_full_time_axis(
     y_all: np.ndarray,
 ) -> dict:
     """
-    构建完整时间轴的 y_pred 和 valid_mask。
+    Build y_pred and valid_mask over the full time axis.
 
     Parameters
     ----------
     n_frames_total : int
-        原始总帧数（经过 selection 之前）。
+        Total number of original frames (before selection).
     alive_indices : numpy.ndarray
-        经过 selection 后保留的帧索引（在原始帧坐标中）。
+        Frame indices kept after selection (in original frame coordinates).
     n_train : int
-        训练集帧数（在 alive_indices 坐标系中）。
+        Number of training frames (in alive_indices coordinates).
     y_train_pred : numpy.ndarray, shape (n_train,)
-        训练集预测值。
+        Training-set predictions.
     y_test_pred : numpy.ndarray, shape (len(alive_indices) - n_train,)
-        测试集预测值。
+        Test-set predictions.
     y_valid : numpy.ndarray, shape (len(alive_indices),)
-        所有存活帧的真实值（训练集 + 测试集，按 alive_indices 顺序）。
+        True values of all alive frames (training + test, in alive_indices
+        order).
     y_all : numpy.ndarray, shape (n_frames_total,)
-        所有原始值。
+        All original values.
 
     Returns
     -------
     dict
-        包含以下键：
+        Contains the following keys:
         - 'y_pred_full' : numpy.ndarray, shape (n_frames_total,)
-          存活帧有预测值，缺失帧为 NaN。
+          Alive frames hold predictions; missing frames are NaN.
         - 'valid_mask' : numpy.ndarray, shape (n_frames_total,), dtype bool
-          True 表示该帧存活。
+          True indicates the frame is alive.
     """
     # y_true_full = np.full(n_frames_total, np.nan, dtype=np.float64)
     y_pred_full = np.full(n_frames_total, np.nan, dtype=np.float64)
@@ -193,25 +195,28 @@ def sliding_r_with_valid_mask(
     step: int,
 ) -> np.ndarray:
     """
-    只在窗口内所有帧都 valid 时计算 Pearson r，否则输出 NaN。
+    Compute Pearson r only when every frame in the window is valid,
+    otherwise output NaN.
 
     Parameters
     ----------
     y_true : numpy.ndarray, shape (n_frames,)
-        完整时间轴的真实值。
+        True values over the full time axis.
     y_pred : numpy.ndarray, shape (n_frames,)
-        完整时间轴的预测值。
+        Predictions over the full time axis.
     valid_mask : numpy.ndarray, shape (n_frames,)
-        True 表示该帧有效。
+        True indicates the frame is valid.
     window : int
-        滑动窗口大小（帧数）。
+        Sliding-window size (number of frames).
     step : int
-        滑动步长（帧数）。注意：当前实现未使用此参数，步长固定为 1。
+        Sliding step (number of frames). Note: the current implementation
+        does not use this parameter; the step is fixed to 1.
 
     Returns
     -------
     numpy.ndarray, shape (n_frames,)
-        每个时间点的滑动窗口 r，无效窗口填充 NaN。
+        Sliding-window r at each time point; invalid windows are filled
+        with NaN.
     """
     n = len(y_true)
     
@@ -250,29 +255,31 @@ def get_annotations_for_edf(
     alive_indices: np.ndarray = None,
 ) -> mne.Annotations:
     """
-    生成导出 EDF 所需的 MNE Annotations 对象。
+    Generate the MNE Annotations object required to export EDF.
 
-    包含训练/测试集分界标注、缺失帧标注，以及从原始 ECoG 继承的 BAD 标注。
+    Includes the train/test-split annotation, missing-frame annotations, and
+    the BAD annotations inherited from the raw ECoG.
 
     Parameters
     ----------
     valid_mask : numpy.ndarray, shape (n_frames_total,)
-        True 表示该帧有效（存活），False 表示缺失。
+        True indicates the frame is valid (alive), False indicates missing.
     n_train : int
-        训练集帧数（在 alive_indices 坐标系中）。
+        Number of training frames (in alive_indices coordinates).
     sample_start : float
-        sample_start 时间（秒）。
+        The sample_start time (seconds).
     sfreq : float
-        帧率 (Hz)。
+        Frame rate (Hz).
     raw_annotations : mne.Annotations, optional
-        原始 ECoG 的 annotations，用于继承 BAD 片段。
+        Annotations of the raw ECoG, used to inherit BAD segments.
     alive_indices : numpy.ndarray, optional
-        存活帧的原始索引，用于将帧索引转换为时间。
+        Original indices of alive frames, used to convert frame indices to
+        time.
 
     Returns
     -------
     mne.Annotations
-        包含所有标注的 Annotations 对象。
+        An Annotations object containing all annotations.
     """
     onset_list = []
     duration_list = []
@@ -352,29 +359,29 @@ def export_pred(
     joint_order: list = None,
 ) -> None:
     """
-    导出完整时间轴的预测结果 EDF。
+    Export the full-time-axis prediction results as EDF.
 
     Parameters
     ----------
     edf_data : dict
-        每个 joint 包含 y_pred_full, valid_mask 等键，
-        由 build_full_time_axis 和 sliding_r_with_valid_mask 生成。
+        Each joint contains keys such as y_pred_full, valid_mask, generated
+        by build_full_time_axis and sliding_r_with_valid_mask.
     path_edf : Path
-        输出文件路径。
+        Output file path.
     sfreq : float
-        采样率 (Hz)。
+        Sampling rate (Hz).
     n_frames_total : int
-        总帧数。
+        Total number of frames.
     start_time : datetime.datetime, optional
-        EDF 起始真实时间。
+        Real start time of the EDF.
     annots : mne.Annotations, optional
-        预先生成的 annotations 对象（由 get_annotations_for_edf 生成）。
+        Pre-generated annotations object (produced by get_annotations_for_edf).
     window_s : float
-        滑动窗口长度（秒），默认 10.0。
+        Sliding-window length (seconds), default 10.0.
     overlap : float
-        窗口重叠比例 [0, 1)，默认 0.2。
+        Window overlap ratio [0, 1), default 0.2.
     joint_order : list, optional
-        指定 joint 的导出顺序。
+        Export order of the joints.
     """
     window = int(window_s * sfreq)
     step = max(1, int(window * (1 - overlap)))
@@ -441,50 +448,50 @@ def pls_joint(
     involvement=None
 ):
     """
-    单关节 PLS 回归核心流程。
+    Core workflow of single-joint PLS regression.
 
     Parameters
     ----------
     features : mne.time_frequency.EpochsTFRArray
-        完整特征矩阵。
+        Full feature matrix.
     df : pandas.DataFrame
-        所有关节的速度数据。
+        Velocity data of all joints.
     joint : str
-        要训练的关节名称。
+        Name of the joint to train.
     path_out : Path
-        模型/权重文件输出目录。
+        Output directory for model/weight files.
     tag : str
-        文件名标签后缀。
+        Filename tag suffix.
     ncomp : int
-        PLS 成分数。
+        Number of PLS components.
     train_frac : float
-        训练集比例。
+        Training-set fraction.
     scale_X : bool
-        是否对 X 做 z-score 标准化。
+        Whether to z-score standardize X.
     scale_y : bool
-        是否对 y 做 z-score 标准化。
+        Whether to z-score standardize y.
     save_items : list of str
-        要保存到模型文件中的项。
+        Items to save into the model file.
     feature_selection : numpy.ndarray, optional
-        特征有效帧索引。
+        Indices of valid feature frames.
     if_export : bool
-        是否导出预测结果。
+        Whether to export predictions.
     shuffle_dims : tuple, optional
-        要打乱的特征维度。
+        Feature dimensions to shuffle.
     involvement : str, optional
-        参与度筛选条件。
+        Involvement selection criterion.
 
     Returns
     -------
     dict
-        结果字典，包含 joint、r_train、r_test、r_all、y_train_pred、
-        y_test_pred、y_train、y_test、pls、sy、loaded、alive_indices、
-        n_train、t_test 等键。
+        Result dictionary containing keys such as joint, r_train, r_test,
+        r_all, y_train_pred, y_test_pred, y_train, y_test, pls, sy, loaded,
+        alive_indices, n_train, t_test.
     """
 
-    session = features.info['description']
-    fname_model = path_out / f'model_{session}_{joint}{tag}.joblib'
-    fname_weights = path_out / f'weights_{session}_{joint}{tag}.h5'    
+    block = features.info['description']
+    fname_model = path_out / f'model_{block}_{joint}{tag}.joblib'
+    fname_weights = path_out / f'weights_{block}_{joint}{tag}.h5'    
 
     if fname_model.exists():
         if if_export:   # 只有导出才需要返回结果
@@ -527,7 +534,7 @@ def pls_joint(
     else:
 
         frame_times = features.metadata['frame_times']
-        coor_selection = select_coors(session, joint, frame_times, involvement=involvement)
+        coor_selection = select_coors(block, joint, frame_times, involvement=involvement)
         features_joint, df_vel_joint = select_features_and_coors(
             features,
             df,
@@ -540,7 +547,7 @@ def pls_joint(
 
         if shuffle_dims is not None:
             X = shuffle_X(X, shuffle_dims=shuffle_dims, seed=98, 
-                          save_as=path_out / f'shuffle_{session}_{joint}{tag}.pkl' )
+                          save_as=path_out / f'shuffle_{block}_{joint}{tag}.pkl' )
 
         X = X.reshape(T, -1)
 
@@ -650,54 +657,55 @@ def pls_joints(
     overlap=0.2,
 ):
     """
-    对所有关节执行 PLS 回归，可选导出预测结果 EDF。
+    Run PLS regression for all joints, optionally exporting the prediction
+    results as EDF.
 
     Parameters
     ----------
     features : mne.time_frequency.EpochsTFRArray
-        特征数据矩阵。
+        Feature data matrix.
     df : pandas.DataFrame
-        速度数据，列为关节名。
+        Velocity data, with joints as columns.
     path_out : Path
-        输出目录。
+        Output directory.
     tag : str
-        文件名标签后缀。
+        Filename tag suffix.
     n_jobs : int
-        并行任务数，0 表示串行。
+        Number of parallel jobs; 0 means serial.
     verbose : int
-        并行详细度。
+        Parallel verbosity.
     ncomp : int
-        PLS 成分数。
+        Number of PLS components.
     train_frac : float
-        训练集比例。
+        Training-set fraction.
     scale_X : bool
-        是否对 X 做 z-score 标准化。
+        Whether to z-score standardize X.
     scale_y : bool
-        是否对 y 做 z-score 标准化。
+        Whether to z-score standardize y.
     shuffle_dims : tuple, optional
-        要打乱的特征维度。
+        Feature dimensions to shuffle.
     involvement : str, optional
-        参与度筛选条件。
+        Involvement selection criterion.
     if_export : bool
-        是否导出预测结果 EDF。
+        Whether to export the prediction results as EDF.
     if_log_r : bool
-        是否打印每个关节的 r 值。
+        Whether to print the r value of each joint.
     save_items : list of str
-        要保存到模型文件中的项。
+        Items to save into the model file.
     vel_thr : float, optional
-        速度阈值（未使用）。
+        Velocity threshold (unused).
     window_s : float
-        滑动窗口长度（秒），默认 2.0。
+        Sliding-window length (seconds), default 2.0.
     overlap : float
-        窗口重叠比例 [0, 1)，默认 0.2。
+        Window overlap ratio [0, 1), default 0.2.
 
     Returns
     -------
     list of dict
-        每个关节的 PLS 结果字典。
+        PLS result dictionary for each joint.
     """
 
-    session = features.info['description']
+    block = features.info['description']
     sfreq = features.info['sfreq']
     joints = df.columns.tolist()
 
@@ -747,7 +755,7 @@ def pls_joints(
 
     # 导出 EDF
     if if_export:
-        fname_edf = path_out / f'pred_{session}{tag}.edf'
+        fname_edf = path_out / f'pred_{block}{tag}.edf'
         if not fname_edf.exists():
             # 汇总结果并构建 edf_data
             all_edf_data = {}
@@ -799,8 +807,8 @@ def pls_joints(
                 all_t_test.append(res['t_test'])
     
             try:
-                sample_start = import_onsets(session=session)['sample_start']
-                fname_bdf = data_path['ecog'] / f'ecog_{session}_prep.bdf'
+                sample_start = import_onsets(block=block)['sample_start']
+                fname_bdf = data_path['ecog'] / f'ecog_{block}_prep.bdf'
                 bdf_start_time = get_bdf_start_time(fname_bdf)
                 start_time = bdf_start_time + timedelta(seconds=float(sample_start))
                 start_time = start_time.replace(tzinfo=datetime.timezone.utc)
@@ -810,7 +818,7 @@ def pls_joints(
                 sample_start = 0.0            
             
             # 获取原始 annotations
-            raw_annotations = import_annots(session=session)
+            raw_annotations = import_annots(block=block)
             
             # 将 annotations 的 onset 转换为相对于 raw 的时间（秒）
             raw_annotations = mne.Annotations(
@@ -819,7 +827,7 @@ def pls_joints(
                 description=raw_annotations.description,
                 orig_time=start_time,
             )
-            miss_annots = import_miss_annots(session=session, orig_time=start_time)
+            miss_annots = import_miss_annots(block=block, orig_time=start_time)
 
             if 'Wrist(L)' not in joints:
                 jsl_map = {
@@ -871,43 +879,45 @@ def pls_joints(
             )
     
 
-def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, None), mode='zscore', session=None):
+def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, None), mode='zscore', block=None):
     """
-    加载 PLS 权重（TFR 格式），可选基线校正。
+    Load PLS weights (TFR format), with optional baseline correction.
 
     Parameters
     ----------
     path_out : Path
-        权重文件所在目录。
+        Directory containing the weight files.
     tag : str
-        文件名标签后缀。
+        Filename tag suffix.
     joints : list of str, optional
-        要加载的关节列表；None 表示全部。
+        List of joints to load; None means all.
     absolute : bool
-        若 True，取权重的绝对值。
+        If True, take the absolute value of the weights.
     baseline : tuple of (float or None, float or None)
-        基线校正时间窗口，默认不校正。
+        Baseline-correction time window; no correction by default.
     mode : str
-        基线校正模式，默认 'zscore'。
-    session : str, optional
-        若提供，只加载该会话并返回单个 TFR；否则返回所有会话的字典。
+        Baseline-correction mode, default 'zscore'.
+    block : str, optional
+        If provided, load only that block and return a single TFR; otherwise
+        return a dictionary over all blocks.
 
     Returns
     -------
     mne.time_frequency.EpochsTFRArray or dict
-        若 session 不为 None，返回单个 TFR；否则返回 {session: TFR} 字典。
+        If block is not None, return a single TFR; otherwise return a
+        {block: TFR} dictionary.
     """
 
     if joints is None:
         joints = import_joints()
         
     weights_dict = {}
-    sessions_loaded = [session] if session is not None else sessions
-    for session in sessions_loaded:        
+    blocks_loaded = [block] if block is not None else blocks
+    for block in blocks_loaded:        
         W = []
         joints_include = []
         for joint in joints:
-            fname = path_out / f'weights_{session}_{joint}{tag}.h5'
+            fname = path_out / f'weights_{block}_{joint}{tag}.h5'
             if fname.exists():
                 joints_include.append(joint)
                 weights = mne.time_frequency.read_tfrs(fname)
@@ -930,29 +940,29 @@ def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, 
         if baseline is not None:
             weights.apply_baseline(baseline, mode=mode)
         
-        weights_dict[session] = weights
+        weights_dict[block] = weights
 
-    if session is not None:
-        return weights_dict[session]
+    if block is not None:
+        return weights_dict[block]
     return weights_dict
 
 def load_r(path_out, joints=None, sort_index=True):
     """
-    加载所有会话和关节的 PLS 测试集 r 值。
+    Load the PLS test-set r values for all blocks and joints.
 
     Parameters
     ----------
     path_out : Path
-        模型文件所在目录。
+        Directory containing the model files.
     joints : list of str, optional
-        要加载的关节列表；None 表示全部。
+        List of joints to load; None means all.
     sort_index : bool
-        若 True，按 (monkey, joint) 排序索引。
+        If True, sort the index by (monkey, joint).
 
     Returns
     -------
     pandas.DataFrame
-        r 值表，包含 monkey、joint、r 列及 tag 信息。
+        Table of r values, containing monkey, joint, r columns and tag info.
     """
     from joblib import load as jl_load
     import re
@@ -962,11 +972,11 @@ def load_r(path_out, joints=None, sort_index=True):
 
     records = []
 
-    for session in sessions:
-        monkey = session[:1]
+    for block in blocks:
+        monkey = block[:1]
         for joint in joints:
-            for fname_model in sorted(path_out.glob(f'model_{session}_{joint}*.joblib')):
-                tag = Tag.from_str(fname_model.stem.replace(f'model_{session}_{joint}', ''))
+            for fname_model in sorted(path_out.glob(f'model_{block}_{joint}*.joblib')):
+                tag = Tag.from_str(fname_model.stem.replace(f'model_{block}_{joint}', ''))
                 records.append({
                     'monkey': monkey, 'joint': joint, 
                     'r': jl_load(fname_model)['r_test']
@@ -984,20 +994,21 @@ def load_r(path_out, joints=None, sort_index=True):
 
 def _infer_x(data):
     """
-    自动推断 x 轴变量名。
+    Automatically infer the x-axis variable name.
 
-    若 data 中除 r、monkey、joint 外无其他列，返回 'joint'；
-    若恰好有一列，返回该列名；否则返回第一列。
+    If data has no columns other than r, monkey, joint, return 'joint'; if
+    there is exactly one such column, return its name; otherwise return the
+    first column.
 
     Parameters
     ----------
     data : pandas.DataFrame
-        r 值数据表。
+        Table of r values.
 
     Returns
     -------
     str
-        推断的 x 轴变量名。
+        Inferred x-axis variable name.
     """
     keys = [i for i in data.columns if i not in ['r', 'monkey', 'joint']]
     if len(keys) == 0:
@@ -1009,20 +1020,21 @@ def _infer_x(data):
     
 def plot_r(data, plot_fun=sns.barplot, rot_x=False, **kwargs):
     """
-    绘制 PLS r 值的条形图或其他统计图。
+    Plot PLS r values as a bar plot or other statistical plot.
 
     Parameters
     ----------
     data : str, Path, or pandas.DataFrame
-        若为路径，则调用 load_r 加载；否则直接使用。
+        If a path, load with load_r; otherwise use directly.
     plot_fun : callable
-        绘图函数，默认 sns.barplot。
+        Plotting function, default sns.barplot.
     rot_x : bool
-        若 True，旋转 x 轴标签。
+        If True, rotate the x-axis tick labels.
     **kwargs
-        转发给 plot_fun 的额外参数。支持特殊参数：
-        - x : str, x 轴变量名（默认自动推断）
-        - y : str, y 轴变量名（默认 'r'）
+        Extra arguments forwarded to plot_fun. Supports the special
+        arguments:
+        - x : str, x-axis variable name (auto-inferred by default)
+        - y : str, y-axis variable name (default 'r')
     """
 
     df_r = load_r(data) if isinstance(data, (str, Path)) else data
@@ -1055,19 +1067,22 @@ def plot_r(data, plot_fun=sns.barplot, rot_x=False, **kwargs):
 
 def stat_r(data, ctrl_group=None):
     """
-    计算各组的 r 值统计量（均值、标准差），可选配对 t 检验。
+    Compute per-group r-value statistics (mean, std), with optional paired
+    t-tests.
 
     Parameters
     ----------
     data : str, Path, or pandas.DataFrame
-        r 值数据。
+        r-value data.
     ctrl_group : str, optional
-        对照组名称。若提供，则对每个非对照组与 ctrl_group 做配对 t 检验。
+        Name of the control group. If provided, run a paired t-test between
+        each non-control group and ctrl_group.
 
     Returns
     -------
     pandas.DataFrame
-        统计结果表，包含 mean、std 及可选的 t、p 列，按 monkey 分列。
+        Statistics table, containing mean, std and optional t, p columns,
+        split by monkey.
     """
 
     df_r = load_r(data) if isinstance(data, (str, Path)) else data
@@ -1081,8 +1096,8 @@ def stat_r(data, ctrl_group=None):
 
     if ctrl_group is not None:
 
-        for session in sessions:
-            monkey = session[:1]
+        for block in blocks:
+            monkey = block[:1]
 
             # 计算Low High分别和All组的配对t检验
             for group in groups:

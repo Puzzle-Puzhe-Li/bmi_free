@@ -2,7 +2,7 @@
 video.py
 ========
 
-Utilities for pulling individual frames out of session/camera videos and
+Utilities for pulling individual frames out of block/camera videos and
 plotting them in a grid, with optional pose-keypoint / skeleton overlays.
 
 Main entry point: `plot_frame_grid`.
@@ -11,7 +11,7 @@ Main entry point: `plot_frame_grid`.
 Keypoint dataframe format
 --------------------------------------------------------------------------
 `kpt_df` is expected to have:
-  - a MultiIndex on rows: (session, sn, frame_id)
+  - a MultiIndex on rows: (block, sn, frame_id)
   - a MultiIndex on columns: (joint, 'x' / 'y')
 
 Its coordinates are assumed to have been tracked on the RAW frame after it
@@ -25,7 +25,7 @@ Example usage
     from video import plot_frame_grid
 
     plot_frame_grid(
-        session="A0",
+        block="A0",
         rows=[100, 200, 300],
         cols=["BO", "LO", "RO"],          # locations -> resolved to sn automatically
         df=df,
@@ -57,7 +57,7 @@ TRACKED_WIDTH = 720
 # Video reading
 # ===========================================================================
 class _VideoCache:
-    """Keeps cv2.VideoCapture handles open across a grid of (session, sn)
+    """Keeps cv2.VideoCapture handles open across a grid of (block, sn)
     reads so we don't reopen the same video file for every frame."""
 
     def __init__(self):
@@ -93,8 +93,8 @@ class _VideoCache:
         self.close()
 
 
-def _video_path(raw_root: Union[str, Path], session, sn) -> Path:
-    return Path(raw_root) / str(session) / f"{sn}.mp4"
+def _video_path(raw_root: Union[str, Path], block, sn) -> Path:
+    return Path(raw_root) / str(block) / f"{sn}.mp4"
 
 
 # ===========================================================================
@@ -251,12 +251,12 @@ def _resolve_axes_matrix(rows, cols, df_camera):
 # ===========================================================================
 # Keypoints
 # ===========================================================================
-def _get_raw_keypoints(kpt_df: Optional[pd.DataFrame], session, sn, frame_id, threshold: float = 0.7) -> Optional[dict]:
-    """Pull out {joint_name: (x, y)} for one (session, sn, frame_id) row,
+def _get_raw_keypoints(kpt_df: Optional[pd.DataFrame], block, sn, frame_id, threshold: float = 0.7) -> Optional[dict]:
+    """Pull out {joint_name: (x, y)} for one (block, sn, frame_id) row,
     in the ORIGINAL tracked (downsampled-to-720-wide) coordinate space."""
     if kpt_df is None:
         return None
-    key = (session, sn, frame_id)
+    key = (block, sn, frame_id)
     try:
         row = kpt_df.loc[key]
     except KeyError:
@@ -364,7 +364,7 @@ def _apply_crop(img: np.ndarray, xy: Optional[dict], box: tuple[float, float, fl
 # Main entry point
 # ===========================================================================
 def plot_frame_grid(
-    session,
+    block,
     rows: Sequence,
     cols: Sequence,
     df: Optional[pd.DataFrame] = None,
@@ -389,13 +389,13 @@ def plot_frame_grid(
 
     Parameters
     ----------
-    session : the session id shared by every cell in the grid.
+    block : the block id shared by every cell in the grid.
     rows, cols : sequences. Exactly one of them must be camera identifiers
         (sn strings, e.g. "213622077617", OR locations, e.g. "BO" — mixing
         sn and location within one axis is fine since both resolve to sn,
         but you can't mix sn/location with frame_id on the same axis).
         The other must be a sequence of frame_id ints.
-    df : optional DataFrame, index (session, sn, frame_id), columns
+    df : optional DataFrame, index (block, sn, frame_id), columns
         MultiIndex (joint, 'x'/'y'), in tracked (720-wide-downsampled)
         coordinates. If None, no keypoints/edges are drawn and cropping
         (unless `crop` is given explicitly) is disabled.
@@ -403,7 +403,7 @@ def plot_frame_grid(
         lines. Defaults to `import_skeleton_config()` if not given.
     df_camera : optional DataFrame with columns sn/location/rotate.
         Defaults to `import_camera_info()` if not given.
-    raw_root : folder containing `{session}/{sn}.mp4`. Defaults to
+    raw_root : folder containing `{block}/{sn}.mp4`. Defaults to
         `path['raw']` if not given.
     crop : None, (x, y, w), or (x, y, w, h) in RAW (post-rotation) pixel
         coordinates.
@@ -415,7 +415,8 @@ def plot_frame_grid(
         the union of keypoints across the *entire* grid and use it,
         identically, for every cell (instead of per-cell auto-crop).
     crop_margin_ratio : float
-        当自动裁剪时，关键点边界框向外扩展的比例，默认 0.3。
+        When auto-cropping, the ratio by which the keypoint bounding box is
+        expanded outward, default 0.3.
     brighten : float or tuple, optional
         cv2.convertScaleAbs. None to disable.
     scatter_kwargs : kwargs forwarded to ax.scatter() for joints.
@@ -489,7 +490,7 @@ def plot_frame_grid(
             for c_idx, col_val in enumerate(col_vals):
                 sn, frame_id = cell_sn_frame(r_idx, c_idx, row_val, col_val)
                 angle = int(rotate_by_sn.get(sn, 0))
-                video_path = _video_path(raw_root, session, sn)
+                video_path = _video_path(raw_root, block, sn)
  
                 raw_img = cache.read_frame(video_path, frame_id)
                 raw_h, raw_w = raw_img.shape[:2]
@@ -498,7 +499,7 @@ def plot_frame_grid(
                 img = _rotate_image(img, angle)
                 img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
  
-                xy_tracked = _get_raw_keypoints(df, session, sn, frame_id, threshold)
+                xy_tracked = _get_raw_keypoints(df, block, sn, frame_id, threshold)
                 xy_rot = None
                 if xy_tracked is not None:
                     scale = raw_w / TRACKED_WIDTH

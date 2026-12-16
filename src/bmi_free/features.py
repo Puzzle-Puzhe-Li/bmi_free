@@ -92,21 +92,22 @@ def compute_tfr(
 
 def _cwt_matlab_worker(raw, freqs, kwargs):
     """
-    子进程入口（loky）：在独立进程中运行 MATLAB CWT 计算。
+    Subprocess entry point (loky): run the MATLAB CWT computation in an
+    isolated process.
 
     Parameters
     ----------
     raw : mne.io.Raw
-        原始 ECoG 数据。
+        Raw ECoG data.
     freqs : numpy.ndarray
-        中心频率数组。
+        Array of centre frequencies.
     kwargs : dict
-        转发给 _compute_tfr_cwt_matlab 的额外参数。
+        Extra arguments forwarded to _compute_tfr_cwt_matlab.
 
     Returns
     -------
     dict
-        包含 data、times、freqs、ch_names、sfreq 的结果字典。
+        Result dictionary containing data, times, freqs, ch_names, sfreq.
     """
     result = _compute_tfr_cwt_matlab(raw, freqs, **kwargs)
     return {
@@ -120,24 +121,25 @@ def _cwt_matlab_worker(raw, freqs, kwargs):
 
 def _compute_tfr_cwt_matlab_isolated(raw, freqs, **kwargs):
     """
-    在独立子进程中运行 MATLAB CWT，避免 matlab.engine 污染主进程命名空间。
+    Run MATLAB CWT in an isolated subprocess so that matlab.engine does not
+    pollute the main-process namespace.
 
-    使用 loky 而非 multiprocessing.Process，兼容 Jupyter Notebook。
-    返回的 RawTFRArray 会继承 raw.annotations。
+    Uses loky instead of multiprocessing.Process for Jupyter Notebook
+    compatibility. The returned RawTFRArray inherits raw.annotations.
 
     Parameters
     ----------
     raw : mne.io.Raw
-        原始 ECoG 数据。
+        Raw ECoG data.
     freqs : numpy.ndarray
-        中心频率数组。
+        Array of centre frequencies.
     **kwargs
-        转发给 _compute_tfr_cwt_matlab 的额外参数。
+        Extra arguments forwarded to _compute_tfr_cwt_matlab.
 
     Returns
     -------
     mne.time_frequency.RawTFRArray
-        CWT 时频表示结果。
+        The resulting CWT time-frequency representation.
     """
     from loky import get_reusable_executor
     executor = get_reusable_executor(max_workers=1)
@@ -170,25 +172,28 @@ def _compute_tfr_cwt_matlab(
     freq_bin_edge: np.ndarray | None = None,
 ) -> "mne.time_frequency.RawTFRArray":
     """
-    通过 MATLAB Engine 调用 Morse CWT 计算时频表示。
+    Compute a time-frequency representation via Morse CWT through the MATLAB
+    Engine.
 
     Parameters
     ----------
     raw : mne.io.Raw
-        原始 ECoG 数据。
+        Raw ECoG data.
     freqs : numpy.ndarray
-        中心频率数组 (Hz)。
+        Array of centre frequencies (Hz).
     fs_tfr : int
-        输出时间分辨率 (Hz)，默认 300。
+        Output time resolution (Hz), default 300.
     voices : int
-        每倍频程的 voices 数，默认 32。
+        Voices per octave, default 32.
     freq_bin_edge : numpy.ndarray, optional
-        频率 bin 边界；None 则自动从中心频率推断。
+        Frequency bin edges; if None, they are inferred from the centre
+        frequencies.
 
     Returns
     -------
     mne.time_frequency.RawTFRArray
-        CWT 时频表示，data shape: (n_channels, n_freqs, n_times)。
+        CWT time-frequency representation, data shape:
+        (n_channels, n_freqs, n_times).
     """
     import matlab.engine
 
@@ -245,12 +250,12 @@ _matlab_engine = None
 
 def _get_matlab_engine():
     """
-    懒启动并返回全局唯一的 MATLAB engine 实例。
+    Lazily start and return the global singleton MATLAB engine instance.
 
     Returns
     -------
     matlab.engine.MatlabEngine
-        MATLAB 引擎实例。
+        The MATLAB engine instance.
     """
     global _matlab_engine
     import matlab.engine
@@ -263,7 +268,7 @@ def _get_matlab_engine():
 
 def close_matlab_engine() -> None:
     """
-    关闭并释放缓存的 MATLAB 引擎实例。
+    Shut down and release the cached MATLAB engine instance.
     """
     global _matlab_engine
     if _matlab_engine is not None:
@@ -279,45 +284,52 @@ def slice_features(
     if_show: bool = False,
     apply_baseline: bool = False,
 ) -> "mne.timefrequency.EpochTFRArray":
-    """从 TFR 对象中按帧切片，组织 (frame, channel, freq, time) 特征矩阵。
+    """Slice a TFR object frame by frame and organize a
+    (frame, channel, freq, time) feature matrix.
 
     Parameters
     ----------
     tfr : mne.time_frequency.RawTFR
-        预计算好的 TFR，``tfr.info['sfreq']`` 为其内部时间分辨率（如 300 Hz）。
+        Precomputed TFR, whose ``tfr.info['sfreq']`` is its internal time
+        resolution (e.g. 300 Hz).
     time_range : tuple of (float, float)
-        每帧截取的时间窗口 [t0, t1)，单位秒（相对于帧的"0 时刻"）。
+        Time window [t0, t1) captured for each frame, in seconds (relative to
+        the frame's "time zero").
     time_step : float or None
-        **特征时间步长**（秒）。若不为 None 且与 TFR 采样率不一致，则会在
-        时间窗口内将连续 ``bin_size = tfr_sfreq * time_step`` 个 TFR 点
-        做均值压缩，得到 time_step 分辨率的时间特征。默认为 0.1。
-        None 表示不压缩，直接使用 TFR 原始时间分辨率。
+        **Feature time step** (seconds). If not None and inconsistent with
+        the TFR sampling rate, consecutive ``bin_size = tfr_sfreq * time_step``
+        TFR points within the time window are averaged (compressed) into one
+        feature point, yielding time features at time_step resolution.
+        Default 0.1. None means no compression, using the raw TFR time
+        resolution directly.
 
-        例：tfr_sfreq=300, time_step=0.1, time_range=(-1.5, 1.5)
-            → 每帧时间窗 900 个 TFR 点，压缩为 30 个特征点。
+        Example: tfr_sfreq=300, time_step=0.1, time_range=(-1.5, 1.5)
+            -> each frame's 900-point time window is compressed to 30 feature
+            points.
     amp_feature : bool
-        若 True，则在每帧"0 时刻"从原始 Raw 信号中采一个幅值样本，
-        拼接在 TFR 特征的频率轴最前面（freq index 0），单位与 Raw 一致。
-        False 表示不包含幅值特征。
+        If True, sample one amplitude value from the raw signal at each
+        frame's "time zero" and prepend it to the frequency axis of the TFR
+        features (freq index 0), in the same units as Raw. False means no
+        amplitude feature is included.
     if_show : bool
-        若 True，调用 ``show_features(X)`` 可视化。
+        If True, call ``show_features(X)`` to visualize.
     apply_baseline : bool
-        若 True，对 TFR 数据做基线校正。
+        If True, apply baseline correction to the TFR data.
 
     Returns
     -------
     features : mne.time_frequency.EpochsTFRArray
         ``features.data`` shape:
-        ``(n_frames, n_channels, n_freqs_out, n_times_out)``。
+        ``(n_frames, n_channels, n_freqs_out, n_times_out)``.
     """
     # ------------------------------------------------------------------ #
     # 1. 解析标注中的 sample_start / sample_end
     # ------------------------------------------------------------------ #
-    session = tfr.info['description']
-    onsets = import_onsets(session=session)
+    block = tfr.info['description']
+    onsets = import_onsets(block=block)
     t_start = onsets["sample_start"]
     t_end   = onsets["sample_end"]
-    fps = import_fps(session=session, stage='quan')
+    fps = import_fps(block=block, stage='quan')
 
     # ------------------------------------------------------------------ #
     # 2. TFR 时间轴与基本参数
@@ -381,7 +393,7 @@ def slice_features(
 
     if apply_baseline:
         tfr._data = power_db
-        df_inv = import_involvement(session)
+        df_inv = import_involvement(block)
         tfr_rest = []
         for _, row in df_inv.query('Annotation == "motionless"').iterrows():
             tfr_r = tfr.copy().crop(tmin=row['Onset'] + t_start, tmax=row['Onset'] + row['Duration'] + t_start)
@@ -553,7 +565,7 @@ def slice_features(
     #     其中 n_bins 轴全部填充同一幅值（保持维度一致，展平后等价于原始标量特征）
     # ------------------------------------------------------------------ #
     if amp_feature:
-        amp_raw = import_ecog_prep(session=session)
+        amp_raw = import_ecog_prep(block=block)
         raw_times  = amp_raw.times
         raw_sfreq  = amp_raw.info["sfreq"]
         raw_data   = amp_raw.get_data()          # (n_channels, n_raw_times)
@@ -621,12 +633,13 @@ def slice_features(
 
 def show_features(X):
     """
-    可视化特征矩阵的均值时间序列（用于检查伪迹）。
+    Visualize the mean time series of the feature matrix (for checking
+    artifacts).
 
     Parameters
     ----------
     X : numpy.ndarray
-        特征矩阵，shape (n_frames, n_channels, n_freqs, ...)。
+        Feature matrix, shape (n_frames, n_channels, n_freqs, ...).
     """
     # 检查特征是否有伪迹
     plt.figure(figsize=(10, 3))
@@ -637,55 +650,56 @@ def show_features(X):
 
 def select_features(features):
     """
-    根据坏段标注筛选有效特征帧。
+    Select valid feature frames based on bad-segment annotations.
 
     Parameters
     ----------
     features : mne.time_frequency.EpochsTFRArray
-        特征数据，info['description'] 为 session 标识符。
+        Feature data, where info['description'] is the block identifier.
 
     Returns
     -------
     numpy.ndarray
-        有效帧的索引数组。
+        Index array of valid frames.
     """
 
-    session = features.info["description"]
+    block = features.info["description"]
     fps = features.info['sfreq']
     tmin, tmax = features.times[[0, -1]]
     tmax += 1 / fps
     frame_times = features.metadata['frame_times']
 
-    df_bad = import_bad(session)
+    df_bad = import_bad(block)
     selection = select_epoch(frame_times + tmin, frame_times + tmax, 
                              df_bad['Onset'], df_bad['Onset'] + df_bad['Duration'])
     
     return selection
 
-def select_coors(session, joint, times, query=None, involvement=None):
+def select_coors(block, joint, times, query=None, involvement=None):
     """
-    根据缺失标注和参与度标注筛选有效坐标帧。
+    Select valid coordinate frames based on missing annotations and
+    involvement annotations.
 
     Parameters
     ----------
-    session : str
-        会话标识符。
+    block : str
+        Block identifier.
     joint : str
-        关节名称。
+        Joint name.
     times : numpy.ndarray
-        帧时间戳数组。
+        Array of frame timestamps.
     query : str, optional
-        对缺失标注表的筛选查询表达式。
+        Filter query expression for the missing-annotation table.
     involvement : str, optional
-        若提供，则只保留该参与度标注覆盖的帧。
+        If provided, keep only frames covered by that involvement annotation.
 
     Returns
     -------
     numpy.ndarray
-        有效帧的索引数组。
+        Index array of valid frames.
     """
     
-    df_miss = import_miss(session, query=query, manual=False)
+    df_miss = import_miss(block, query=query, manual=False)
 
     df_miss = df_miss[df_miss['Joint'] == joint]
 
@@ -694,7 +708,7 @@ def select_coors(session, joint, times, query=None, involvement=None):
     selection = select_epoch(times, times, annot_onset, annot_end)
 
     if involvement is not None:
-        df_invol = import_involvement(session, query=f'Annotation == "{involvement}"')
+        df_invol = import_involvement(block, query=f'Annotation == "{involvement}"')
         annot_onset = df_invol['Onset'].to_numpy(dtype=float)
         annot_end = annot_onset + df_invol['Duration'].to_numpy(dtype=float) 
         selection2 = select_epoch(times, times, annot_onset, annot_end, remove_annot=False) 
@@ -704,27 +718,27 @@ def select_coors(session, joint, times, query=None, involvement=None):
 
 def select_features_and_coors(features, df_vel0, feature_selection=None, coor_selection=None, frame_range=(None, None)):
     """
-    对特征和坐标数据取交集筛选。
+    Select the intersection of feature and coordinate data.
 
     Parameters
     ----------
     features : mne.time_frequency.EpochsTFRArray
-        特征数据。
+        Feature data.
     df_vel0 : pandas.DataFrame
-        速度数据。
+        Velocity data.
     feature_selection : numpy.ndarray, optional
-        特征有效帧索引；None 表示全部保留。
+        Indices of valid feature frames; None means keep all.
     coor_selection : numpy.ndarray, optional
-        坐标有效帧索引；None 表示全部保留。
+        Indices of valid coordinate frames; None means keep all.
     frame_range : tuple of (int or None, int or None)
-        帧范围 [start, end] 筛选。
+        Frame range [start, end] selection.
 
     Returns
     -------
     features_sel : mne.time_frequency.EpochsTFRArray
-        筛选后的特征数据。
+        Selected feature data.
     df_vel_sel : pandas.DataFrame
-        筛选后的速度数据。
+        Selected velocity data.
     """
     if feature_selection is None:
         feature_selection = np.arange(len(features))
@@ -742,25 +756,28 @@ def select_features_and_coors(features, df_vel0, feature_selection=None, coor_se
 
 def shuffle_X(X, shuffle_dims=(0, 1, 2, 3), seed=None, save_as=None):
     """
-    对特征矩阵的指定维度做打乱（用于置换检验）。
+    Shuffle the given dimensions of the feature matrix (for permutation
+    testing).
 
     Parameters
     ----------
     X : numpy.ndarray, shape (n_frame, n_channel, n_freq, n_time)
-        特征矩阵，dim 0 为样本维。
+        Feature matrix, where dim 0 is the sample dimension.
     shuffle_dims : tuple of int
-        要打乱的维度索引：
-        - 0：打乱 frame 顺序（全局 permutation）
-        - 1/2/3：对应特征维在每个样本内独立打乱
+        Dimensions to shuffle:
+        - 0: shuffle the frame order (global permutation)
+        - 1/2/3: shuffle the corresponding feature dimension independently
+          within each sample
     seed : int, optional
-        随机种子。
+        Random seed.
     save_as : str or Path, optional
-        若提供，将复现所需的索引字典存为 pickle 文件。
+        If provided, save the index dictionary required for reproduction as
+        a pickle file.
 
     Returns
     -------
     numpy.ndarray
-        打乱后的数组。
+        Shuffled array.
     """
     rng = np.random.default_rng(seed)
     X = X.copy()
@@ -788,24 +805,26 @@ def shuffle_X(X, shuffle_dims=(0, 1, 2, 3), seed=None, save_as=None):
 
 def apply_shuffle(X, path):
     """
-    用保存的索引字典复现打乱后的 X。
+    Reproduce the shuffled X using a saved index dictionary.
 
     Parameters
     ----------
     X : numpy.ndarray
-        原始特征数组，shape (n_frames, n_channels, n_freqs, n_times)。
+        Original feature array, shape (n_frames, n_channels, n_freqs,
+        n_times).
     path : str or Path
-        pickle 文件路径，包含 shuffle_X 保存的 index_dict。
+        Path to the pickle file containing the index_dict saved by shuffle_X.
 
     Returns
     -------
     numpy.ndarray
-        按保存的索引重排后的数组。
+        Array rearranged according to the saved indices.
 
     Notes
     -----
-    dim0 的 permutation 必须最先应用（与 shuffle_X 里的顺序一致），
-    之后各特征维按 index_dict 里保存的每样本索引重排。
+    The dim0 permutation must be applied first (matching the order in
+    shuffle_X); afterwards each feature dimension is rearranged by the
+    per-sample indices saved in index_dict.
     """
 
     with open(path, "rb") as f:

@@ -51,40 +51,42 @@ def plot_cube_faces(data, cmap='viridis', vmin=None, vmax=None,
                      elev=25, azim=-45, figsize=(8, 8),
                      title=None, ax=None):
     """
-    输入一个三维数组 data[nx, ny, nz]，在立方体的三个可见外表面上
-    画出 pcolormesh 风格的图（顶面 z=nz-1, 正面 y=0, 侧面 x=nx-1）。
+    Take a 3D array data[nx, ny, nz] and draw pcolormesh-style plots on the
+    three visible outer faces of a cube (top face z=nz-1, front face y=0,
+    side face x=nx-1).
 
     Parameters
     ----------
     data : numpy.ndarray, shape (nx, ny, nz)
-        三维数据。
+        3D data.
     cmap : str or matplotlib.colors.Colormap
-        颜色映射，默认 'viridis'。
+        Colormap, default 'viridis'.
     vmin : float, optional
-        颜色范围下界，默认用 data 的全局 min。
+        Lower color bound, default is the global min of data.
     vmax : float, optional
-        颜色范围上界，默认用 data 的全局 max。
+        Upper color bound, default is the global max of data.
     elev : float
-        3D 视角仰角，默认 25。
+        3D view elevation, default 25.
     azim : float
-        3D 视角方位角，默认 -45。
-        默认 (25, -45) 对应取 x=nx-1, y=0, z=nz-1 三个面朝向相机。
-        如果你改了视角，请确认对应的暴露面是否还正确。
+        3D view azimuth, default -45.
+        The default (25, -45) corresponds to the x=nx-1, y=0, z=nz-1 faces
+        facing the camera. If you change the view, check that the exposed
+        faces are still correct.
     figsize : tuple of (float, float)
-        图形大小，默认 (8, 8)。
+        Figure size, default (8, 8).
     title : str, optional
-        图形标题。
+        Figure title.
     ax : matplotlib.axes.Axes, optional
-        传入已有的 3D 坐标轴则画在上面，否则新建一个 figure。
+        Draw on an existing 3D axes if given, otherwise create a new figure.
 
     Returns
     -------
     fig : matplotlib.figure.Figure
-        图形对象。
+        Figure object.
     ax : matplotlib.axes.Axes
-        3D 坐标轴。
+        3D axes.
     mappable : matplotlib.cm.ScalarMappable
-        可用来添加 colorbar。
+        Can be used to add a colorbar.
     """
     data = np.asarray(data)
     if data.ndim != 3:
@@ -154,8 +156,8 @@ def plot_cube_faces(data, cmap='viridis', vmin=None, vmax=None,
 
 class NMTECoGMapper:
     """
-    Python 封装类，用于调用 MATLAB 函数 nmt_ecog_map，
-    并支持按样本 × 分组的批量可视化布局。
+    Python wrapper class for calling the MATLAB function nmt_ecog_map,
+    with support for batch visualization layouts by sample × group.
     """
 
     # ======================================================================
@@ -164,14 +166,14 @@ class NMTECoGMapper:
 
     def __init__(self, maptmp='ecog64_20250606', matlab_engine=None, **kwargs):
         """
-        初始化映射器并启动 MATLAB 引擎。
+        Initialize the mapper and start the MATLAB engine.
 
         Parameters
         ----------
         maptmp : str
-            电极布局模板名称
+            Electrode layout template name.
         matlab_engine : matlab.engine.MatlabEngine | None
-            已存在的 MATLAB 引擎实例
+            An existing MATLAB engine instance.
         """
         import matlab.engine
 
@@ -192,7 +194,7 @@ class NMTECoGMapper:
         self.eng.ft_defaults(nargout=0)
 
     def set_maptmp(self, maptmp):
-        """设置电极布局模板"""
+        """Set the electrode layout template."""
         self.maptmp = maptmp
 
     # ======================================================================
@@ -219,130 +221,132 @@ class NMTECoGMapper:
             inputfile=None
             ):
         """
-        设置 FieldTrip ft_sourceplot 的配置参数。
+        Set FieldTrip ft_sourceplot configuration parameters.
 
         Parameters
         ----------
         method : str
-            可视化方法，如 'surface', 'ortho', 'slice', 'glassbrain' 等。
+            Visualization method, e.g. 'surface', 'ortho', 'slice',
+            'glassbrain'.
         anaparameter : str, optional
-            解剖数据字段名。
+            Anatomical data field name.
         funparameter : str
-            功能参数字段名，默认 'powspctrm'。
+            Functional-parameter field name, default 'powspctrm'.
         maskparameter : str, optional
-            透明度掩码字段名。
+            Opacity-mask field name.
         maskstyle : str
-            掩码样式，默认 'opacity'。
+            Mask style, default 'opacity'.
         downsample : int
-            降采样因子，默认 1。
+            Downsampling factor, default 1.
         atlas : str, optional
-            atlas 文件名。
+            Atlas filename.
         visible : str
-            图形是否可见，默认 'off'。
+            Whether the figure is visible, default 'off'.
         figure : str
-            是否打开新图形，默认 'yes'。
+            Whether to open a new figure, default 'yes'.
         position : list
-            图形位置和大小 [left, bottom, width, height]。
+            Figure position and size [left, bottom, width, height].
         renderer : str
-            渲染器，默认 'opengl'。
+            Renderer, default 'opengl'.
         funcolormap : str or matplotlib Colormap
-            功能数据颜色映射，默认 'jet'。
+            Functional-data colormap, default 'jet'.
         funcolorlim : list, optional
-            功能数据颜色范围 [min, max]。
+            Functional-data color range [min, max].
         colorbar : str
-            是否显示 colorbar，'yes' 或 'no'。
+            Whether to show a colorbar, 'yes' or 'no'.
         colorbartext : str
-            colorbar 旁文本。
+            Text next to the colorbar.
         latency : float or str, optional
-            时间范围（秒）。
+            Time range (seconds).
         avgovertime : str
-            是否对时间平均，默认 'no'。
+            Whether to average over time, default 'no'.
         frequency : float or str, optional
-            频率范围（Hz）。
+            Frequency range (Hz).
         avgoverfreq : str
-            是否对频率平均，默认 'no'。
+            Whether to average over frequency, default 'no'.
         opacitymap : str
-            透明度映射，默认 'auto'。
+            Opacity map, default 'auto'.
         opacitylim : str
-            透明度范围，默认 'auto'。
+            Opacity range, default 'auto'.
         roi : str or list of str, optional
-            感兴趣区域。
+            Region of interest.
         location : optional
-            切割位置。
+            Slice position.
         locationcoordinates : str
-            位置坐标系，默认 'head'。
+            Position coordinate system, default 'head'.
         crosshair : str
-            是否显示十字线，默认 'yes'。
+            Whether to show the crosshair, default 'yes'.
         axis : str
-            是否显示坐标轴，默认 'on'。
+            Whether to show axes, default 'on'.
         queryrange : int
-            atlas 查询范围，默认 1。
+            Atlas query range, default 1.
         clim : list, optional
-            解剖 MRI 颜色范围。
+            Anatomical MRI color range.
         nslices : int
-            切片数，默认 1。
+            Number of slices, default 1.
         slicerange : str
-            切片范围，默认 'auto'。
+            Slice range, default 'auto'.
         slicedim : int
-            切片维度 (1=x, 2=y, 3=z)，默认 3。
+            Slice dimension (1=x, 2=y, 3=z), default 3.
         title : str, optional
-            图形标题。
+            Figure title.
         figurename : str, optional
-            图形窗口标题。
+            Figure window title.
         surffile : str, optional
-            表面文件路径。
+            Surface file path.
         surfinflated : str, optional
-            膨胀表面文件路径。
+            Inflated surface file path.
         surfdownsample : int
-            表面降采样因子，默认 1。
+            Surface downsampling factor, default 1.
         interpmethod : str
-            投影插值方法，默认 'sphere_weighteddistance'。
+            Projection interpolation method, default
+            'sphere_weighteddistance'.
         projvec : optional
-            投影向量 (mm)。
+            Projection vector (mm).
         projcomb : str
-            投影组合方法，默认 'mean'。
+            Projection combination method, default 'mean'.
         projweight : optional
-            投影权重向量。
+            Projection weight vector.
         projthresh : optional
-            表面级阈值。
+            Surface-level threshold.
         sphereradius : float
-            球体投影最大距离 (mm)，默认 5。
+            Maximum sphere projection distance (mm), default 5.
         distmat : optional
-            预计算距离矩阵。
+            Precomputed distance matrix.
         camlight : str
-            是否使用 camlight，默认 'no'。
+            Whether to use camlight, default 'no'.
         facecolor : optional
-            面颜色。
+            Face color.
         vertexcolor : str
-            顶点颜色，默认 'curv'。
+            Vertex color, default 'curv'.
         edgecolor : str
-            边颜色，默认 'none'。
+            Edge color, default 'none'.
         cloudtype : str
-            云类型，默认 'cloud'。
+            Cloud type, default 'cloud'.
         radius : float
-            云最大半径，默认 4。
+            Maximum cloud radius, default 4.
         colorgrad : str
-            云颜色梯度，默认 'white'。
+            Cloud color gradient, default 'white'.
         slice : str
-            切片模式，默认 'none'。
+            Slice mode, default 'none'.
         ori : str
-            切片方向，默认 'y'。
+            Slice direction, default 'y'.
         slicepos : str
-            切片位置，默认 'auto'。
+            Slice position, default 'auto'.
         nslices_cloud : int
-            云切片数，默认 1。
+            Number of cloud slices, default 1.
         minspace : int
-            最小切片间距，默认 1。
+            Minimum slice spacing, default 1.
         flip : str, optional
-            是否翻转。
+            Whether to flip.
         interactive : str
-            是否交互，默认 'yes'。
+            Whether to be interactive, default 'yes'.
         voxelratio : str
-            体素显示比例，默认 'data'。
+            Voxel display ratio, default 'data'.
         axisratio : str
-            坐标轴比例，默认 'data'。
+            Axis ratio, default 'data'.
         inputfile : str, optional
-            输入文件路径。
+            Input file path.
         """
 
         # check cmap
@@ -388,17 +392,17 @@ class NMTECoGMapper:
 
     def _convert_to_matlab_array(self, array):
         """
-        将输入数组转换为 MATLAB 兼容的 double 数组。
+        Convert the input array into a MATLAB-compatible double array.
 
         Parameters
         ----------
         array : array-like
-            输入数组。
+            Input array.
 
         Returns
         -------
         numpy.ndarray
-            dtype 为 double 的数组。
+            Array with dtype double.
         """
         return np.array(array).astype('double')
 
@@ -408,21 +412,22 @@ class NMTECoGMapper:
 
     def _check_values(self, values, picks):
         """
-        将不同类型的 values 统一整理为 (channels, samples, groups) 的三维 numpy 数组。
+        Normalize various types of values into a 3D numpy array of shape
+        (channels, samples, groups).
 
         Parameters
         ----------
         values : numpy.ndarray, pandas.Series, pandas.DataFrame, or array-like
-            输入数据，支持 1–3 维。
+            Input data, 1–3 dimensions supported.
         picks : list of str or int, optional
-            通道名称或索引列表。
+            Channel names or index list.
 
         Returns
         -------
         arr : numpy.ndarray, shape (n_channels, n_samples, n_groups)
-            规范化后的三维数组。
+            The normalized 3D array.
         picks : list
-            通道名称列表。
+            Channel-name list.
         """
 
         def _is_str_axis(obj):
@@ -521,21 +526,24 @@ class NMTECoGMapper:
 
     def _compute_maps(self, values, picks, savepath):
         """
-        逐样本 × 分组调用 MATLAB nmt_ecog_map，每次生成一张临时 png。
+        Call MATLAB nmt_ecog_map once per sample × group, generating one
+        temporary png each time.
 
         Parameters
         ----------
         values : numpy.ndarray, shape (n_channels, n_samples, n_groups)
-            输入数据。
+            Input data.
         picks : list
-            通道名称列表。
+            Channel-name list.
         savepath : str or Path, optional
-            图片保存路径；None 则自动生成临时文件名。
+            Image save path; if None, a temporary filename is generated
+            automatically.
 
         Returns
         -------
         dict
-            键为 (sample_idx, group_idx)，值为 MATLAB 返回的输出字典。
+            Keyed by (sample_idx, group_idx), values are the output dicts
+            returned by MATLAB.
         """
 
         auto_save = True if savepath is None else False
@@ -561,43 +569,44 @@ class NMTECoGMapper:
 
     def _render_single(self, ax, png_path):
         """
-        将单张 png 渲染到 matplotlib Axes。
+        Render a single png onto a matplotlib Axes.
 
         Parameters
         ----------
         ax : matplotlib.axes.Axes
-            目标坐标轴。
+            The target axes.
         png_path : str
-            png 文件路径。
+            The png file path.
         """
         ax.imshow(plt.imread(png_path))
         ax.axis("off")
 
     def _layout_maps(self, outputs, n_samples, n_groups, share_x, share_y, row_labels, col_labels):
         """
-        拼接所有子图，并根据 share_x / share_y 控制 colorbar 显示。
+        Assemble all subplots and control colorbar display based on
+        share_x / share_y.
 
         Parameters
         ----------
         outputs : dict
-            _compute_maps 的返回值。
+            Return value of _compute_maps.
         n_samples : int
-            样本数（列数）。
+            Number of samples (columns).
         n_groups : int
-            分组数（行数）。
+            Number of groups (rows).
         share_x : bool
-            是否在列间共享颜色范围。
+            Whether to share the color range across columns.
         share_y : bool
-            是否在行间共享颜色范围。
+            Whether to share the color range across rows.
         row_labels : list of str, optional
-            行标签。
+            Row labels.
         col_labels : list of str, optional
-            列标签。
+            Column labels.
 
         Returns
         -------
         matplotlib.figure.Figure
-            拼接后的图形。
+            The assembled figure.
         """
         margin = 0.75
 
@@ -642,33 +651,34 @@ class NMTECoGMapper:
 
     def map(self, values, picks=None, plot=True, share_x=False, share_y=False, savepath=None, row_labels=None, col_labels=None, **kwargs):
         """
-        高层接口：完成 values 规范化 → MATLAB 计算 → 图像布局。
+        High-level interface: normalize values → MATLAB computation → image
+        layout.
 
         Parameters
         ----------
         values : numpy.ndarray, pandas.Series, pandas.DataFrame, or array-like
-            输入数据。
+            Input data.
         picks : list, optional
-            通道名称列表。
+            Channel-name list.
         plot : bool
-            若 True，返回 fig；否则返回 None。
+            If True, return fig; otherwise return None.
         share_x : bool
-            列间共享颜色范围。
+            Share the color range across columns.
         share_y : bool
-            行间共享颜色范围。
+            Share the color range across rows.
         savepath : str or Path, optional
-            图片保存路径。
+            Image save path.
         row_labels : list of str, optional
-            行标签。
+            Row labels.
         col_labels : list of str, optional
-            列标签。
+            Column labels.
         **kwargs
-            转发给 set() 的额外配置参数。
+            Extra config parameters forwarded to set().
 
         Returns
         -------
         matplotlib.figure.Figure or None
-            若 plot=True 返回图形，否则返回 None。
+            The figure if plot=True, otherwise None.
         """
         values, picks = self._check_values(values, picks)
         n_ch, n_samp, n_grp = values.shape
@@ -704,17 +714,18 @@ class NMTECoGMapper:
 
     def _check_cmap(self, cmap):
         """
-        检查并转换 colormap 为 MATLAB 兼容的 (256, 3) RGB 数组。
+        Validate and convert a colormap into a MATLAB-compatible (256, 3) RGB
+        array.
 
         Parameters
         ----------
         cmap : str or matplotlib.colors.Colormap
-            colormap 名称或对象。
+            Colormap name or object.
 
         Returns
         -------
         numpy.ndarray, shape (256, 3)
-            RGB 颜色表。
+            RGB color table.
         """
         if isinstance(cmap, str):
             if cmap not in plt.colormaps():
@@ -728,17 +739,19 @@ class NMTECoGMapper:
 
     def _check_colorbar(self, colorbar):
         """
-        检查 colorbar 参数并记录是否需要绘制 colorbar。
+        Validate the colorbar parameter and record whether a colorbar should
+        be drawn.
 
         Parameters
         ----------
         colorbar : str
-            'yes' 或 'no'。
+            'yes' or 'no'.
 
         Returns
         -------
         str
-            始终返回 'no'（MATLAB 侧不画 colorbar，由 Python 侧控制）。
+            Always returns 'no' (MATLAB does not draw the colorbar; Python
+            controls it).
         """
         self.plot_colorbar = (colorbar == "yes")
         return "no"
@@ -746,14 +759,14 @@ class NMTECoGMapper:
 
     def colorbar(self, fig, ax):
         """
-        在指定坐标轴的右侧添加 colorbar。
+        Add a colorbar to the right of the given axes.
 
         Parameters
         ----------
         fig : matplotlib.figure.Figure
-            目标图形。
+            Target figure.
         ax : matplotlib.axes.Axes
-            目标坐标轴。
+            Target axes.
         """
         norm = plt.Normalize(
             self.ft_cfg["funcolorlim"][0][0],
@@ -768,7 +781,7 @@ class NMTECoGMapper:
 
     def close(self):
         """
-        关闭 MATLAB 引擎实例。
+        Close the MATLAB engine instance.
         """
         if hasattr(self, "eng"):
             self.eng.quit()
@@ -782,26 +795,27 @@ class NMTECoGMapper:
 
 def plot_ica_properties_grid(ica, inst, **kwargs):
     """
-    以网格布局绘制 ICA 各分量的属性图（拓扑、ERP 图像、ERP、PSD、方差）。
+    Plot property panels (topo, ERP image, ERP, PSD, variance) for each ICA
+    component in a grid layout.
 
     Parameters
     ----------
     ica : mne.preprocessing.ICA
-        拟合好的 ICA 对象。
+        The fitted ICA object.
     inst : mne.io.Raw
-        原始数据对象。
+        The raw data object.
     **kwargs
-        转发给 ica.plot_properties 的额外参数。
-        支持特殊参数：
-        - picks : 范围或列表，选择要绘制的 IC 索引
-        - psd_args : dict，传给 PSD 绘制的参数
-        - width_ratios : 长度为 4 的序列，四列（topo / image+ERP / PSD / variance）
-          的相对宽度，默认 (1, 2, 2, 5)                  
+        Extra parameters forwarded to ica.plot_properties.
+        Special parameters supported:
+        - picks : range or list, selecting which IC indices to plot
+        - psd_args : dict, parameters passed to the PSD plot
+        - width_ratios : length-4 sequence, relative widths of the four
+          columns (topo / image+ERP / PSD / variance), default (1, 2, 2, 5)
 
     Returns
     -------
     matplotlib.figure.Figure
-        绘制好的图形。
+        The plotted figure.
     """
     picks = kwargs.pop('picks', range(ica.n_components))
     psd_args = kwargs.pop('psd_args', {'fmin': 1, 'fmax': 150})

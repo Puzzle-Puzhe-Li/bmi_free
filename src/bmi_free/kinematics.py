@@ -1,43 +1,48 @@
 """
 kinematics.py
 =============
-将猴子3D关节追踪坐标（17个关键点）转换为10个主要关节的运动幅度角。
+Convert monkey 3D joint-tracking coordinates (17 keypoints) into motion
+amplitude angles for the 10 primary joints.
 
-输入
-----
+Input
+-----
 df_pos : pd.DataFrame
-    由 bmi_free.io.import_joints 返回的位置数据。
-    index 为时间，每列为一个关键点名称，值为 (N,3) ndarray。
-    关键点名称：Nose, Head, Neck,
+    Position data returned by bmi_free.io.import_joints.
+    The index is time, each column is a keypoint name, and each value is an
+    (N,3) ndarray.
+    Keypoint names: Nose, Head, Neck,
                Shoulder(L/R), Elbow(L/R), Wrist(L/R),
                Back, Sacrum,
                Thigh(L/R), Knee(L/R), Ankle(L/R)
 
-输出列（df_angle）
-------------------
-  Neck          颈关节旋转幅度   [0°,180°]  含低头/仰头/摇头
-  Trunk         躯干旋转幅度     [0°,180°]  含前屈/侧弯/扭转
-  Shoulder(L/R) 肩关节旋转幅度   [0°,180°]
-  Elbow(L/R)    肘屈曲角         [0°,180°]  0=完全伸展
-  Thigh(L/R)    髋关节旋转幅度   [0°,180°]
-  Knee(L/R)     膝屈曲角         [0°,180°]  0=完全伸展
+Output columns (df_angle)
+-------------------------
+  Neck          neck rotation amplitude    [0°,180°]  incl. lowering/raising/head-shake
+  Trunk         trunk rotation amplitude   [0°,180°]  incl. flexion/lateral bending/twist
+  Shoulder(L/R) shoulder rotation amplitude [0°,180°]
+  Elbow(L/R)    elbow flexion angle        [0°,180°]  0 = fully extended
+  Thigh(L/R)    hip rotation amplitude     [0°,180°]
+  Knee(L/R)     knee flexion angle         [0°,180°]  0 = fully extended
 
-算法
-----
-颈/躯干/肩/髋 — 旋转矩阵法
-    在关节两侧各建局部坐标系（骨骼轴 + 横臂），
-    计算相对旋转矩阵并提取欧拉幅度角：
+Algorithm
+---------
+Neck/trunk/shoulder/hip — rotation-matrix method
+    Build a local coordinate frame on each side of the joint (bone axis +
+    cross-arm), compute the relative rotation matrix, and extract the Euler
+    amplitude angle:
         θ = arccos((trace(R_rel) − 1) / 2)
-    同时包含弯折与轴向旋转，对任意体位均成立，不依赖全局参考系。
+    This includes both bending and axial rotation, holds for any posture, and
+    does not depend on a global reference frame.
 
-肘/膝 — 三点夹角法（缺远端横臂，仅测弯折）
-    屈曲角 = 180° − arccos(v₁·v₂)
+Elbow/knee — three-point angle method (no distal cross-arm; bending only)
+    flexion angle = 180° − arccos(v₁·v₂)
 
-命名说明
---------
-Sacrum 和 Back 都是输入关键点，始终保留在 df_pos 中。
-输出列 'Trunk' 是由 Sacrum、Back 两点共同计算出的躯干旋转角，
-属于不同层次，不会与任何关键点名冲突。
+Naming notes
+------------
+Sacrum and Back are both input keypoints and always remain in df_pos.
+The output column 'Trunk' is the trunk rotation angle computed jointly from
+Sacrum and Back; it belongs to a different level and never conflicts with any
+keypoint name.
 """
 
 import numpy as np
@@ -61,22 +66,22 @@ def cal_vector(
     write_norm: bool = False,
 ):
     """
-    将 (T, 3) 的向量数据写入输出字典。
+    Write (T, 3) vector data into the output dictionary.
 
     Parameters
     ----------
     out : dict
-        输出字典，键为 (bodypart, quantity) 元组。
+        Output dictionary, keyed by (bodypart, quantity) tuples.
     bp : str
-        身体部位名称。
+        Body-part name.
     prefix : str
-        量名称前缀（如 'pos'、'vel'、'acc'）。
+        Quantity-name prefix (e.g. 'pos', 'vel', 'acc').
     data : numpy.ndarray, shape (T, 3)
-        向量时间序列数据。
+        Vector time-series data.
     write_abs : bool
-        若 True，同时写入各分量的绝对值。
+        If True, also write the absolute value of each component.
     write_norm : bool
-        若 True，同时写入向量的范数。
+        If True, also write the norm of the vector.
     """
 
     for i, ax in enumerate(AXES):
@@ -91,19 +96,19 @@ def cal_vector(
 
 def diff(arr: np.ndarray, dt: float) -> np.ndarray:
     """
-    沿 axis=0 的前向差分（第一行补零）。
+    Forward difference along axis=0 (first row zero-filled).
 
     Parameters
     ----------
     arr : numpy.ndarray
-        输入数组，shape (T, ...)。
+        Input array, shape (T, ...).
     dt : float
-        时间步长。
+        Time step.
 
     Returns
     -------
     numpy.ndarray
-        差分结果，shape 与 arr 相同，第一行为零。
+        Difference result, with the same shape as arr and the first row zero.
     """
     return np.vstack([
         np.zeros(arr.shape[1]),
@@ -113,20 +118,21 @@ def diff(arr: np.ndarray, dt: float) -> np.ndarray:
 
 def cal_kinematics(df_pos: pd.DataFrame, fps: int = 30) -> pd.DataFrame:
     """
-    计算各身体部位的位置、速度和加速度。
+    Compute position, velocity and acceleration for each body part.
 
     Parameters
     ----------
     df_pos : pandas.DataFrame
-        位置数据，双层列索引 (bodypart, dim)，dim 为 'x'/'y'/'z'。
+        Position data with a two-level column index (bodypart, dim), where
+        dim is 'x'/'y'/'z'.
     fps : int
-        采样帧率，默认 30。
+        Sampling frame rate, default 30.
 
     Returns
     -------
     pandas.DataFrame
-        运动学数据，双层列索引 (bodypart, quantity)，包含 pos/vel/acc
-        各分量及其绝对值和范数。
+        Kinematic data with a two-level column index (bodypart, quantity),
+        containing pos/vel/acc components and their absolute values and norms.
     """
     dt = 1 / fps
     bodyparts = df_pos.columns.get_level_values(0).unique()
@@ -155,17 +161,17 @@ def cal_kinematics(df_pos: pd.DataFrame, fps: int = 30) -> pd.DataFrame:
 
 def normalize(v: np.ndarray) -> np.ndarray:
     """
-    逐行归一化 (N,3) 向量。
+    Normalize (N,3) vectors row by row.
 
     Parameters
     ----------
     v : numpy.ndarray, shape (N, 3)
-        输入向量数组。
+        Input vector array.
 
     Returns
     -------
     numpy.ndarray, shape (N, 3)
-        归一化后的向量；零向量行返回 NaN。
+        Normalized vectors; zero-vector rows return NaN.
     """
     n = np.linalg.norm(v, axis=1, keepdims=True)
     with np.errstate(invalid='ignore'):
@@ -174,19 +180,19 @@ def normalize(v: np.ndarray) -> np.ndarray:
 
 def make_frame(primary: np.ndarray, secondary: np.ndarray) -> np.ndarray:
     """
-    构建右手局部坐标系。
+    Build a right-handed local coordinate frame.
 
     Parameters
     ----------
     primary : numpy.ndarray, shape (N, 3)
-        骨骼主轴向量。
+        Bone primary-axis vector.
     secondary : numpy.ndarray, shape (N, 3)
-        横臂向量（无需与 primary 垂直）。
+        Cross-arm vector (need not be perpendicular to primary).
 
     Returns
     -------
     numpy.ndarray, shape (N, 3, 3)
-        列向量为 [e1, e2, e3] 的旋转矩阵。
+        Rotation matrix with column vectors [e1, e2, e3].
     """
     e1 = normalize(primary)
     proj = np.einsum('ni,ni->n', secondary, e1)[:, None] * e1
@@ -197,7 +203,7 @@ def make_frame(primary: np.ndarray, secondary: np.ndarray) -> np.ndarray:
 
 def rot_angle(R_prox: np.ndarray, R_dist: np.ndarray) -> np.ndarray:
     """
-    两坐标系间的相对旋转幅度角（度）。
+    Relative rotation amplitude angle (degrees) between two coordinate frames.
 
     R_rel = R_dist @ R_prox^T
     θ = arccos((trace(R_rel) − 1) / 2)   ∈ [0°, 180°]
@@ -205,14 +211,14 @@ def rot_angle(R_prox: np.ndarray, R_dist: np.ndarray) -> np.ndarray:
     Parameters
     ----------
     R_prox : numpy.ndarray, shape (N, 3, 3)
-        近端旋转矩阵。
+        Proximal rotation matrix.
     R_dist : numpy.ndarray, shape (N, 3, 3)
-        远端旋转矩阵。
+        Distal rotation matrix.
 
     Returns
     -------
     numpy.ndarray, shape (N,)
-        相对旋转角（度）。
+        Relative rotation angle (degrees).
     """
     R_rel = R_dist @ R_prox.transpose(0, 2, 1)
     cos_val = (np.trace(R_rel, axis1=1, axis2=2) - 1) / 2
@@ -221,23 +227,23 @@ def rot_angle(R_prox: np.ndarray, R_dist: np.ndarray) -> np.ndarray:
 
 def bend_angle(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
     """
-    三点屈曲角（度）：B 为关节，A 近端，C 远端。
+    Three-point flexion angle (degrees): B is the joint, A proximal, C distal.
 
-    0° = 完全伸展，值越大越弯曲。
+    0° = fully extended; larger values mean more bent.
 
     Parameters
     ----------
     A : numpy.ndarray, shape (N, 3)
-        近端点坐标。
+        Proximal-point coordinates.
     B : numpy.ndarray, shape (N, 3)
-        关节点坐标。
+        Joint-point coordinates.
     C : numpy.ndarray, shape (N, 3)
-        远端点坐标。
+        Distal-point coordinates.
 
     Returns
     -------
     numpy.ndarray, shape (N,)
-        屈曲角（度）。
+        Flexion angle (degrees).
     """
     v1 = normalize(A - B)
     v2 = normalize(C - B)
@@ -251,36 +257,38 @@ def bend_angle(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
 
 def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
     """
-    输入位置 DataFrame，返回关节角度 DataFrame。
+    Take a position DataFrame and return a joint-angle DataFrame.
 
     Parameters
     ----------
     df_pos : pandas.DataFrame
-        位置数据，双层列索引 (bodypart, dim)，dim 为 'x'/'y'/'z'。
+        Position data with a two-level column index (bodypart, dim), where
+        dim is 'x'/'y'/'z'.
 
     Returns
     -------
     pandas.DataFrame
-        关节角度数据，列为各关节名，值为角度（度）。
+        Joint-angle data, with joints as columns and angles (degrees) as
+        values.
 
     Notes
     -----
-    局部坐标系定义：
+    Local coordinate-frame definitions:
 
-    颈 (Neck)
-        近端：骨骼轴 = Neck−Back，        横臂 = Shoulder(R)−Shoulder(L)
-        远端：骨骼轴 = Head−Neck，         横臂 = Nose−Head
-    躯干 (Trunk)
-        近端：骨骼轴 = Back−Sacrum，       横臂 = Thigh(R)−Thigh(L)
-        远端：骨骼轴 = Neck−Back，         横臂 = Shoulder(R)−Shoulder(L)
-    肩 Shoulder(L/R)
-        近端：同躯干远端框架
-        远端：骨骼轴 = Elbow−Shoulder，    横臂 = Wrist−Elbow
-    肘 Elbow(L/R)   三点角：Shoulder → Elbow → Wrist
-    髋 Thigh(L/R)
-        近端：同躯干近端框架
-        远端：骨骼轴 = Knee−Thigh，        横臂 = Ankle−Knee
-    膝 Knee(L/R)    三点角：Thigh → Knee → Ankle
+    Neck
+        proximal: bone axis = Neck−Back,       cross-arm = Shoulder(R)−Shoulder(L)
+        distal:   bone axis = Head−Neck,       cross-arm = Nose−Head
+    Trunk
+        proximal: bone axis = Back−Sacrum,     cross-arm = Thigh(R)−Thigh(L)
+        distal:   bone axis = Neck−Back,       cross-arm = Shoulder(R)−Shoulder(L)
+    Shoulder(L/R)
+        proximal: same as the trunk distal frame
+        distal:   bone axis = Elbow−Shoulder,  cross-arm = Wrist−Elbow
+    Elbow(L/R)   three-point angle: Shoulder → Elbow → Wrist
+    Thigh(L/R)
+        proximal: same as the trunk proximal frame
+        distal:   bone axis = Knee−Thigh,      cross-arm = Ankle−Knee
+    Knee(L/R)    three-point angle: Thigh → Knee → Ankle
     """
     p = df_pos  # 简写
 
@@ -337,33 +345,35 @@ def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
 def quan_to_edf(df_angle: pd.DataFrame, output_path: str,
                   overwrite: bool = True):
     """
-    将关节角度 DataFrame 写为 EDF 文件。
+    Write a joint-angle DataFrame as an EDF file.
 
-    依赖：mne >= 1.0，edfio（pip install mne edfio）。
+    Dependencies: mne >= 1.0, edfio (pip install mne edfio).
 
     Parameters
     ----------
     df_angle : pandas.DataFrame
-        compute_joint_angles() 的返回值，
-        index 为时间（秒），列为各关节角（度）。
+        Return value of compute_joint_angles(), with time (seconds) as the
+        index and each joint angle (degrees) as a column.
     output_path : str
-        输出 .edf 路径。
+        Output .edf path.
     overwrite : bool
-        是否覆盖已有文件，默认 True。
+        Whether to overwrite an existing file, default True.
 
     Returns
     -------
     mne.io.RawArray
-        同时已写入磁盘的 RawArray 对象。
+        The RawArray object that has also been written to disk.
 
     Notes
     -----
-    EDF 格式的两项硬性限制，函数会自动处理：
-    1. 采样率必须为整数 → 对中位采样间隔取整。
-    2. 总帧数必须能被采样率整除（即总时长为整数秒）
-       → 末尾多余帧会被截掉（通常 < 1 秒）。
-    MNE 对 misc 通道固定写 "uV" 作为 physical_dimension，
-    函数在写完后用 edfio 将其修正为 "deg"。
+    Two hard EDF-format constraints, handled automatically:
+    1. The sampling rate must be an integer -> rounded from the median
+       sampling interval.
+    2. The total frame count must be divisible by the sampling rate (i.e. the
+       total duration is an integer number of seconds) -> trailing frames are
+       truncated (usually < 1 s).
+    MNE always writes "uV" as the physical_dimension for misc channels; the
+    function corrects it to "deg" with edfio after writing.
     """
     import mne
  
@@ -447,16 +457,17 @@ def _T(R: np.ndarray) -> np.ndarray:
 
 def rot_speed(R: np.ndarray, dt: float) -> np.ndarray:
     """
-    旋转矩阵序列的角速度大小（deg/s）。
+    Angular-speed magnitude of a rotation-matrix sequence (deg/s).
 
-    索引 t 处的值为 t-1 到 t 之间的旋转，首帧为 NaN。
+    The value at index t is the rotation between t-1 and t; the first frame
+    is NaN.
 
     Parameters
     ----------
     R : numpy.ndarray, shape (N, 3, 3)
-        旋转矩阵序列。
+        Rotation-matrix sequence.
     dt : float
-        帧间隔（秒）。
+        Frame interval (seconds).
 
     Returns
     -------
@@ -475,21 +486,23 @@ def rot_speed(R: np.ndarray, dt: float) -> np.ndarray:
 
 def kabsch_frames(P: dict, names: list, primary: tuple, secondary: tuple) -> np.ndarray:
     """
-    多点刚体拟合，返回参考系到世界系的旋转矩阵序列。
+    Multi-point rigid-body fit; return the rotation-matrix sequence from the
+    reference frame to the world frame.
 
-    参考形状取粗略坐标系（primary / secondary 两对点）下各点局部坐标的中位数。
-    任一点含 NaN 的帧返回 NaN。
+    The reference shape is the median of each point's local coordinates in a
+    coarse frame (the two point pairs primary / secondary). Frames in which
+    any point contains NaN return NaN.
 
     Parameters
     ----------
     P : dict of str -> numpy.ndarray, shape (N, 3)
-        关键点位置。
+        Keypoint positions.
     names : list of str
-        参与拟合的关键点。
+        Keypoints participating in the fit.
     primary : tuple of str
-        主轴 (起点, 终点)。
+        Primary axis (start, end).
     secondary : tuple of str
-        横轴 (起点, 终点)。
+        Cross axis (start, end).
 
     Returns
     -------
@@ -517,33 +530,39 @@ def kabsch_frames(P: dict, names: list, primary: tuple, secondary: tuple) -> np.
 
 def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFrame:
     """
-    由关键点位置计算各身体部位的局部角速度大小（deg/s），恒 ≥ 0。
+    Compute the local angular-speed magnitude (deg/s) of each body part from
+    keypoint positions, always ≥ 0.
 
     Parameters
     ----------
     df_pos : pandas.DataFrame
-        位置数据，双层列索引 (joint, x/y/z)，index 为时间（秒）。
-        髋关节点名可为 Hip(L/R) 或 Thigh(L/R)。
+        Position data with a two-level column index (joint, x/y/z) and time
+        (seconds) as the index. Hip joint names may be Hip(L/R) or
+        Thigh(L/R).
     fps : float, optional
-        帧率；None 时由 index 的中位帧间隔估计。
+        Frame rate; if None, estimated from the median frame interval of the
+        index.
 
     Returns
     -------
     pandas.DataFrame
-        列为 LOCAL_ANGVEL_COLUMNS，index 与 df_pos 相同。
-        索引 t 处的值为 t-1 到 t 之间的旋转，首行为 NaN。
-        不对缺失帧做填充，坏点帧的值需由调用方另行屏蔽。
+        Columns are LOCAL_ANGVEL_COLUMNS, index matches df_pos. The value at
+        index t is the rotation between t-1 and t; the first row is NaN.
+        Missing frames are not filled; bad-point frames must be masked by the
+        caller.
 
     Notes
     -----
-    Pelvis   Sacrum/Back/Hip(L/R) 四点刚体拟合，相对世界系。
-    Thorax   Back/Neck/Shoulder(L/R) 四点刚体拟合，相对 Pelvis。
-    Head     Head−Neck 与 Nose−Head 构成的坐标系，相对 Thorax。
-    Shoulder 上臂坐标系（Elbow−Shoulder, Wrist−Elbow）相对 Thorax 粗略坐标系
-             的相对旋转 R_trunk^T @ R_arm 的增量角。
-    Hip      同上，大腿坐标系相对 Pelvis 粗略坐标系。
-    Elbow/Knee  三点屈曲角的 |dθ/dt|。
-    屈曲角接近 0（肢体伸直）时 Shoulder/Hip 的坐标系不稳定，会产生尖峰。
+    Pelvis   four-point rigid fit of Sacrum/Back/Hip(L/R), relative to world.
+    Thorax   four-point rigid fit of Back/Neck/Shoulder(L/R), relative to Pelvis.
+    Head     frame formed by Head−Neck and Nose−Head, relative to Thorax.
+    Shoulder incremental angle of the upper-arm frame (Elbow−Shoulder,
+             Wrist−Elbow) relative to the coarse Thorax frame, via
+             R_trunk^T @ R_arm.
+    Hip      likewise, thigh frame relative to the coarse Pelvis frame.
+    Elbow/Knee  |dθ/dt| of the three-point flexion angle.
+    When the flexion angle approaches 0 (limb straight), the Shoulder/Hip
+    frames become unstable and can produce spikes.
     """
     dt = 1.0 / fps if fps else float(np.median(np.diff(df_pos.index.to_numpy(dtype=float))))
 
