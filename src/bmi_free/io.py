@@ -15,24 +15,6 @@ for folder in path_proj.iterdir():
 # path_coor = Path(r'Y:\decoder_ana\coor')
 # path_config = Path(r'Y:\decoder_ana\config')
 
-block_info = {
-    '399': '20250717-0',
-    # '539': '20250819-0',
-    '539': '20250819-1',
-}
-
-monkey_alias = {
-    '399': 'A',
-    '539': 'B',
-}
-
-monkey_code = {
-    'A': '399',
-    'B': '539',
-}
-
-blocks = ['A0', 'B1', 'C12']
-
 def sn2loc(sn):
     """
     Map a camera serial number (sn) to its corresponding recording location.
@@ -109,7 +91,7 @@ def import_fps(block, monkey=None, stage='quan'):
     Parameters
     ----------
     block : str
-        Block identifier, e.g. 'A0', 'B1'.
+        Block identifier, e.g. 'A00', 'B01'.
     monkey : str, optional
         Animal identifier (kept for signature compatibility).
     stage : {'pos', 'quan', 'update', 'setting'}
@@ -218,6 +200,17 @@ def import_data_info(block=None, if_select=True):
         df = df.loc[block]
 
     return df
+
+def import_blocks():
+    """
+    Import the list of selected block IDs.
+
+    Returns
+    -------
+    list of str
+        Block IDs marked as selected in the data info table, in file order.
+    """
+    return import_data_info(if_select=True).index.tolist()
 
 def import_montage():
     """
@@ -475,7 +468,7 @@ def import_miss(block, monkey=None, query=None, pad=0, manual=True):
     Parameters
     ----------
     block : str
-        Block identifier, e.g. 'A0' or 'B1'.
+        Block identifier, e.g. 'A00' or 'B01'.
     monkey : str, optional
         Animal identifier (kept for signature compatibility).
     query : str, optional

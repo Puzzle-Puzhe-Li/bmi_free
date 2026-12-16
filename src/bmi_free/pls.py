@@ -12,7 +12,7 @@ import numpy as np
 from joblib import Parallel, delayed, dump, load as jl_load
 
 from bmi_free.io import (
-    import_annots, blocks, import_data_info, import_joints, import_fps,
+    import_annots, import_blocks, import_data_info, import_joints, import_fps,
     path as data_path, import_onsets, get_bdf_start_time, import_ecog_prep, import_miss_annots
 )
 from bmi_free.features import (
@@ -912,7 +912,7 @@ def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, 
         joints = import_joints()
         
     weights_dict = {}
-    blocks_loaded = [block] if block is not None else blocks
+    blocks_loaded = [block] if block is not None else import_blocks()
     for block in blocks_loaded:        
         W = []
         joints_include = []
@@ -972,7 +972,7 @@ def load_r(path_out, joints=None, sort_index=True):
 
     records = []
 
-    for block in blocks:
+    for block in import_blocks():
         monkey = block[:1]
         for joint in joints:
             for fname_model in sorted(path_out.glob(f'model_{block}_{joint}*.joblib')):
@@ -1096,7 +1096,7 @@ def stat_r(data, ctrl_group=None):
 
     if ctrl_group is not None:
 
-        for block in blocks:
+        for block in import_blocks():
             monkey = block[:1]
 
             # 计算Low High分别和All组的配对t检验
