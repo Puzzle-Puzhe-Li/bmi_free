@@ -13,7 +13,7 @@ df_pos : pd.DataFrame
     Keypoint names: Nose, Head, Neck,
                Shoulder(L/R), Elbow(L/R), Wrist(L/R),
                Back, Sacrum,
-               Thigh(L/R), Knee(L/R), Ankle(L/R)
+               Hip(L/R), Knee(L/R), Ankle(L/R)
 
 Output columns (df_angle)
 -------------------------
@@ -21,7 +21,7 @@ Output columns (df_angle)
   Trunk         trunk rotation amplitude   [0°,180°]  incl. flexion/lateral bending/twist
   Shoulder(L/R) shoulder rotation amplitude [0°,180°]
   Elbow(L/R)    elbow flexion angle        [0°,180°]  0 = fully extended
-  Thigh(L/R)    hip rotation amplitude     [0°,180°]
+  Hip(L/R)      hip rotation amplitude     [0°,180°]
   Knee(L/R)     knee flexion angle         [0°,180°]  0 = fully extended
 
 Algorithm
@@ -279,22 +279,22 @@ def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
         proximal: bone axis = Neck−Back,       cross-arm = Shoulder(R)−Shoulder(L)
         distal:   bone axis = Head−Neck,       cross-arm = Nose−Head
     Trunk
-        proximal: bone axis = Back−Sacrum,     cross-arm = Thigh(R)−Thigh(L)
+        proximal: bone axis = Back−Sacrum,     cross-arm = Hip(R)−Hip(L)
         distal:   bone axis = Neck−Back,       cross-arm = Shoulder(R)−Shoulder(L)
     Shoulder(L/R)
         proximal: same as the trunk distal frame
         distal:   bone axis = Elbow−Shoulder,  cross-arm = Wrist−Elbow
     Elbow(L/R)   three-point angle: Shoulder → Elbow → Wrist
-    Thigh(L/R)
+    Hip(L/R)
         proximal: same as the trunk proximal frame
-        distal:   bone axis = Knee−Thigh,      cross-arm = Ankle−Knee
-    Knee(L/R)    three-point angle: Thigh → Knee → Ankle
+        distal:   bone axis = Knee−Hip,        cross-arm = Ankle−Knee
+    Knee(L/R)    three-point angle: Hip → Knee → Ankle
     """
     p = df_pos  # 简写
 
     # 复用公共框架
     R_trunk_lower = make_frame(p['Back']   - p['Sacrum'],
-                               p['Thigh(R)'] - p['Thigh(L)'])
+                               p['Hip(R)'] - p['Hip(L)'])
     R_trunk_upper = make_frame(p['Neck']   - p['Back'],
                                p['Shoulder(R)'] - p['Shoulder(L)'])
 
@@ -322,23 +322,23 @@ def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
     out['Back'] = rot_angle(R_trunk_lower, R_trunk_upper)
 
     # 骶
-    hip_mid = (p['Thigh(L)'] + p['Thigh(R)']) / 2
+    hip_mid = (p['Hip(L)'] + p['Hip(R)']) / 2
     R_pelvis     = make_frame(p['Sacrum'] - hip_mid,
-                            p['Thigh(R)'] - p['Thigh(L)'])
+                            p['Hip(R)'] - p['Hip(L)'])
     R_lower_spine = make_frame(p['Back'] - p['Sacrum'],
-                                p['Thigh(R)'] - p['Thigh(L)'])
+                                p['Hip(R)'] - p['Hip(L)'])
     out['Sacrum'] = rot_angle(R_pelvis, R_lower_spine)
 
     # 髋
     for side in ['L', 'R']:
-        R_leg = make_frame(p[f'Knee({side})']  - p[f'Thigh({side})'],
+        R_leg = make_frame(p[f'Knee({side})']  - p[f'Hip({side})'],
                            p[f'Ankle({side})'] - p[f'Knee({side})'])
-        out[f'Thigh({side})'] = rot_angle(R_trunk_lower, R_leg)
+        out[f'Hip({side})'] = rot_angle(R_trunk_lower, R_leg)
 
     # 膝
     for side in ['L', 'R']:
         out[f'Knee({side})'] = bend_angle(
-            p[f'Thigh({side})'], p[f'Knee({side})'], p[f'Ankle({side})'])
+            p[f'Hip({side})'], p[f'Knee({side})'], p[f'Ankle({side})'])
 
     return pd.DataFrame(out, index=df_pos.index)
 
@@ -423,8 +423,6 @@ def quan_to_edf(df_angle: pd.DataFrame, output_path: str,
 # ─────────────────────────────────────────────────────────────────────────────
 # 局部角速度
 # ─────────────────────────────────────────────────────────────────────────────
-POINT_ALIAS = {'Thigh(L)': 'Hip(L)', 'Thigh(R)': 'Hip(R)'}
-
 LOCAL_ANGVEL_COLUMNS = [
     'Head',
     'Shoulder(L)', 'Elbow(L)', 'Shoulder(R)', 'Elbow(R)',
@@ -537,8 +535,7 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
     ----------
     df_pos : pandas.DataFrame
         Position data with a two-level column index (joint, x/y/z) and time
-        (seconds) as the index. Hip joint names may be Hip(L/R) or
-        Thigh(L/R).
+        (seconds) as the index. Hip joint names may be Hip(L/R).
     fps : float, optional
         Frame rate; if None, estimated from the median frame interval of the
         index.
@@ -559,7 +556,7 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
     Shoulder incremental angle of the upper-arm frame (Elbow−Shoulder,
              Wrist−Elbow) relative to the coarse Thorax frame, via
              R_trunk^T @ R_arm.
-    Hip      likewise, thigh frame relative to the coarse Pelvis frame.
+    Hip      likewise, hip frame relative to the coarse Pelvis frame.
     Elbow/Knee  |dθ/dt| of the three-point flexion angle.
     When the flexion angle approaches 0 (limb straight), the Shoulder/Hip
     frames become unstable and can produce spikes.
@@ -568,7 +565,7 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
 
     P = {}
     for name in df_pos.columns.get_level_values(0).unique():
-        P[POINT_ALIAS.get(name, name)] = df_pos[name][list(AXES)].to_numpy(dtype=float)
+        P[name] = df_pos[name][list(AXES)].to_numpy(dtype=float)
 
     R_pel = kabsch_frames(P, _PELVIS_PTS, ('Sacrum', 'Back'), ('Hip(L)', 'Hip(R)'))
     R_tho = kabsch_frames(P, _THORAX_PTS, ('Back', 'Neck'), ('Shoulder(L)', 'Shoulder(R)'))
