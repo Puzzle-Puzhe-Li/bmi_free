@@ -10,6 +10,9 @@ for folder in path_proj.iterdir():
     if folder.is_dir():
         path[folder.name] = folder
 
+# 原始数据单独存放，路径由 .env 中的 RAW_DATA_DIR 指定
+path['raw'] = Path(config("RAW_DATA_DIR"))
+
 # path_features = Path(r'Y:\decoder_ana\features')
 # path_prep = Path(r'Y:\decoder_ana\ecog')
 # path_coor = Path(r'Y:\decoder_ana\coor')
