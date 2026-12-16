@@ -31,7 +31,7 @@ monkey_code = {
     'B': '539',
 }
 
-sessions = ['A0', 'B1']
+sessions = ['A0', 'B1', 'C12']
 
 def sn2loc(sn):
     """

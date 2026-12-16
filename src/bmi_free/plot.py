@@ -17,7 +17,7 @@ from bmi_free.io import import_joints
 
 
 palette = {'monkey':
-           {'A': '#6B4F3F', 'B': "#BCA07F"},
+           {'A': '#6B4F3F', 'B': "#BCA07F", 'C': "#9D5511"},
            'joint':
            dict(zip(import_joints(),
                     [
