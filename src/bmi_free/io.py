@@ -13,11 +13,6 @@ for folder in path_proj.iterdir():
 # Raw data is stored separately; its path is set via RAW_DATA_DIR in .env.
 path['raw'] = Path(config("RAW_DATA_DIR"))
 
-# path_features = Path(r'Y:\decoder_ana\features')
-# path_prep = Path(r'Y:\decoder_ana\ecog')
-# path_coor = Path(r'Y:\decoder_ana\coor')
-# path_config = Path(r'Y:\decoder_ana\config')
-
 def sn2loc(sn):
     """
     Map a camera serial number (sn) to its corresponding recording location.
@@ -141,7 +136,7 @@ def import_aligned_frames(block, monkey=None):
     pandas.DataFrame
         Merged frame dataframe, with columns named by location.
     """
-    fname_aligned = path['raw'] / block / f'aligned_frames.csv'
+    fname_aligned = get_block_raw_path(block) / f'aligned_frames.csv'
     df_aligned = pd.read_csv(fname_aligned, index_col=0).rename(columns=sn2loc)
     return df_aligned
 
@@ -169,7 +164,7 @@ def import_aligned_timestamps(block, monkey=None):
     df_timestamps = df_frames.copy().astype(float)
     for loc in df_frames.columns:
         sn = loc2sn(loc)
-        df_tmp = pd.read_csv(path['raw'] / block / f"{sn}.csv")
+        df_tmp = pd.read_csv(get_block_raw_path(block) / f"{sn}.csv")
         df_tmp["frame_number"] = df_tmp["frame_number"] - df_tmp["frame_number"].min()
         mapping = df_tmp.set_index("frame_number")["timestamp"]
         df_timestamps[loc] = df_frames[loc].map(mapping)
@@ -180,6 +175,9 @@ def import_aligned_timestamps(block, monkey=None):
 def import_data_info(block=None, if_select=True):
     """
     Import the data info table.
+
+    The `monkey_id` column is read as an string and `start_time` as a string
+    (empty cells are read as NaN).
 
     Parameters
     ----------
@@ -194,11 +192,15 @@ def import_data_info(block=None, if_select=True):
     pandas.DataFrame or pandas.Series
         The data info table, or a single row.
     """
-    df = pd.read_csv(path['config'] / 'data_info.csv', index_col=0)
+    df = pd.read_csv(
+        path['config'] / 'data_info.csv',
+        index_col=0,
+        dtype={'monkey_id': str, 'start_time': str},
+    )
 
     if if_select:
         df = df.query('selected == 1')
-    
+
     if block is not None:
         df = df.loc[block]
 
@@ -214,6 +216,35 @@ def import_blocks():
         Block IDs marked as selected in the data info table, in file order.
     """
     return import_data_info(if_select=True).index.tolist()
+
+def get_block_raw_path(block):
+    """
+    Return the raw recording directory of a block.
+
+    The directory name follows the format 'demo_{monkey_id:04d}_{date}_{block}',
+    where the date and block index are parsed from the 'date_str' column of the
+    data info table.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'C12'.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the block's raw recording directory.
+    """
+    df = import_data_info(block, if_select=False)
+    date, block_idx = df['date_str'].split('-')
+    folder = f"demo_{df['monkey_id']}_{date}_{block_idx}"
+    path_block = path['raw'] / folder
+    if not path_block.exists():
+        folder = f"demo_{df['monkey_id']}_{date}_sess{block_idx}"
+        path_block = path['raw'] / folder
+    if not path_block.exists():
+        raise FileNotFoundError(f"Block {block} not found in {path_block}")
+    return path_block
 
 def import_montage():
     """
