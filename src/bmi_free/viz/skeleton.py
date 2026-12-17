@@ -30,9 +30,11 @@ Input conventions:
         - the first 3 dims are taken as spatial coordinates (the dims are not
           required to be named xyz)
 
-The skeleton connectivity is read by import_skeleton_config(); triangle faces
-(three edges forming a closed triangle) are detected automatically from the
-edges, so there is no need to define tets manually.
+The skeleton connectivity (bones) is read by import_skeleton_config(); the
+surface faces (translucent body plates) are read by import_skeleton_faces()
+as an explicit, ordered triangle table. Both degrade gracefully when a joint
+is missing: an edge/bridge is dropped or re-wired and a face referencing a
+missing joint is dropped.
 
 The indices argument of plot_skeleton_grid determines the drawing form
 (corresponding to "matrix dimensionality"):
@@ -58,7 +60,6 @@ View:
                     the XY plane).
 """
 
-import itertools
 import os
 import math
 import tempfile
@@ -66,13 +67,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 
-from itertools import combinations
-import networkx as nx
-
-from scipy.spatial.distance import pdist
-from scipy.stats import spearmanr, pearsonr, wilcoxon
-
-from bmi_free.io import import_skeleton_config, import_pc
+from bmi_free.io import import_skeleton_config, import_skeleton_faces
 
 
 # =========================================================
@@ -125,27 +120,39 @@ def _row_joints(row):
         return row.index.tolist()
     return row.index.get_level_values(0).unique().tolist()
 
-def _names_to_indices(name_pairs, joints, verbose=False):
+def _names_to_indices(name_pairs, joints, bridge_missing=True, k=None, verbose=False):
     """
-    Convert a joint-name-pair list into a 0-based integer index matrix.
+    Convert a joint-name tuple list into a 0-based integer index matrix.
 
-    Skip an entry if any of its joints is not in joints.
+    An entry is skipped if any of its joints is not in `joints`. When
+    `bridge_missing` is True and the entries are 2-node edges, a missing joint
+    of degree 2 (a pass-through in a chain, e.g. an elbow between shoulder and
+    wrist) is "collapsed": its two surviving neighbours are bridged so the
+    chain does not break into two disconnected stubs.
 
     Parameters
     ----------
     name_pairs : list of list of str
-        Joint-name-pair list, e.g. [['Shoulder', 'Elbow'], ...].
+        Joint-name tuple list, e.g. [['Shoulder', 'Elbow'], ...] for edges or
+        [['Nose', 'Head', 'Neck'], ...] for faces.
     joints : list of str
-        The full joint-name list.
+        The full joint-name list actually present in the data.
+    bridge_missing : bool
+        If True, bridge degree-2 missing joints (only for 2-node edges).
+    k : int or None
+        Expected tuple length (2 for edges, 3 for faces). Used to shape the
+        empty result when `name_pairs` is empty; None infers it from the
+        first tuple (defaulting to 2).
     verbose : bool
-        If True, print skipped entries.
+        If True, print skipped entries and added bridges.
 
     Returns
     -------
-    numpy.ndarray, shape (M, 2)
+    numpy.ndarray, shape (M, k)
         Integer index matrix; M ≤ len(name_pairs).
     """
     joint_index = {name: i for i, name in enumerate(joints)}
+    present = set(joints)
     result = []
     for pair in name_pairs:
         missing = [n for n in pair if n not in joint_index]
@@ -154,37 +161,30 @@ def _names_to_indices(name_pairs, joints, verbose=False):
                 print(f"skipping {pair}, missing joint: {missing}")
         else:
             result.append([joint_index[n] for n in pair])
+
+    # Bridge degree-2 missing joints in a chain (only meaningful for 2-node edges).
+    if bridge_missing and name_pairs and len(name_pairs[0]) == 2:
+        neighbors = {}
+        for a, b in name_pairs:
+            neighbors.setdefault(a, set()).add(b)
+            neighbors.setdefault(b, set()).add(a)
+        existing = {tuple(sorted((a, b))) for a, b in name_pairs
+                    if a in present and b in present}
+        for joint, nbrs in neighbors.items():
+            if joint in present or len(nbrs) != 2:
+                continue
+            a, b = sorted(nbrs)
+            if a in present and b in present and (a, b) not in existing:
+                result.append([joint_index[a], joint_index[b]])
+                existing.add((a, b))
+                if verbose:
+                    print(f"bridging {a}-{b} (missing joint: {joint})")
+
     if not result:
-        k = len(name_pairs[0]) if name_pairs else 2
+        if k is None:
+            k = len(name_pairs[0]) if name_pairs else 2
         return np.empty((0, k), dtype=int)
     return np.array(result, dtype=int)
-
-
-def _find_triangles(edge_idx):
-    """
-    Automatically detect all triangle faces from an edge-index matrix (three
-    edges connected pairwise forming a closed triangle).
-
-    Parameters
-    ----------
-    edge_idx : numpy.ndarray, shape (N, 2)
-        Edge-index matrix.
-
-    Returns
-    -------
-    numpy.ndarray, shape (M, 3)
-        Triangle-face index matrix; an empty array of shape (0, 3) if there
-        are no triangles.
-    """
-    edge_set = set(map(tuple, np.sort(edge_idx, axis=1).tolist()))
-    nodes = np.unique(edge_idx)
-    triangles = []
-    for a, b, c in itertools.combinations(nodes, 3):
-        if (min(a, b), max(a, b)) in edge_set and \
-           (min(b, c), max(b, c)) in edge_set and \
-           (min(a, c), max(a, c)) in edge_set:
-            triangles.append([a, b, c])
-    return np.array(triangles, dtype=int) if triangles else np.empty((0, 3), dtype=int)
 
 
 # =========================================================
@@ -566,21 +566,12 @@ def plot_skeleton_grid(
     indices=None,
     shape=None,
     edges=None,
+    faces=None,
     titles=None,
     bounds='auto',
     bound_scale='*1.1',
     save_as=None,
     show=True,
-    # visible=True,
-    # view=None,
-    # show_floor=False,
-    # show_poles=False,
-    # show_walls=False,        
-    # show_axis=False,
-    # face_color='#9a7350',
-    # face_alpha=0.7,
-    # edge_color='k',
-    # line_width=1,
     img_format="png",
     dpi=150,
     subplot_size=(400, 400),
@@ -608,12 +599,17 @@ def plot_skeleton_grid(
         auto-arranges into a near-square. Ignored for nested indices (the
         grid shape is determined by the nested structure).
     edges : list or None
-        Skeleton connection relationships; None auto-calls
-        import_skeleton_config().
-    titles : list of str or None
+        Skeleton bone connections; None auto-calls
+        import_skeleton_config(). A missing degree-2 joint is bridged
+        (e.g. shoulder-wrist when the elbow is absent).
+    faces : list or None
+        Surface face table (ordered triangles, one per [joint_a, joint_b,
+        joint_c]); None auto-calls import_skeleton_faces(). A face that
+        references a missing joint is dropped.
+    titles : list of str or None or False
         Title list for each subplot, length must match the number of frames;
         None uses frame index values as titles for multi-frame and no title
-        for a single frame.
+        for a single frame. False disables titles for all subplots.
     bounds : str or list, default 'auto'
         Axis range control:
         - 'auto' : compute automatically from the data range
@@ -639,9 +635,15 @@ def plot_skeleton_grid(
         Pixel size (width, height) of each subplot in the multi-subplot case,
         used to set the figure size.
     **kwargs
-        Extra arguments forwarded to MATLAB plot_skeleton, e.g. show_floor,
-        show_poles, show_walls, show_axis, visible, view, face_color,
-        face_alpha, edge_color, line_width, etc.
+        Extra arguments forwarded to the MATLAB plot_skeleton entry point.
+        Common drawing options (valid in both grid and animation modes):
+        color_limb (bool): color left/right limbs blue/red, default False;
+        marker_joint (bool): use distinct markers for midline/left/right
+        joints, default False; vert_color (Nx3 or single RGB): joint color;
+        vert_size (float): joint marker size; line_width (float): edge line
+        width; leg_ratio (float): multiplier applied to leg-edge width;
+        face_color / face_alpha / edge_color: triangle-face appearance;
+        show_floor / show_poles / show_walls / show_axis / visible / view.
 
     Returns
     -------
@@ -656,21 +658,12 @@ def plot_skeleton_grid(
     >>> plot_skeleton_grid(coor.iloc[::50], show_floor=True)
     """
 
-    # kwargs['show_poles'] = kwargs.get('show_poles', False)
-    # kwargs['show_floor'] = kwargs.get('show_floor', False)
-    # kwargs['show_walls'] = kwargs.get('show_walls', False)
-    # kwargs['face_color'] = kwargs.get('face_color', '#9a7350')
-    # kwargs['face_alpha'] = kwargs.get('face_alpha', 0.7)
-    # kwargs['edge_color'] = kwargs.get('edge_color', 'k')
-    # kwargs['line_width'] = kwargs.get('line_width', 1)
-    # face_alpha=0.7,
-    # edge_color='k',
-    # line_width=1,
-
     import matlab
 
     if edges is None:
         edges = import_skeleton_config()
+    if faces is None:
+        faces = import_skeleton_faces()
 
     if isinstance(coor, pd.DataFrame) and not isinstance(coor.columns, pd.MultiIndex):
         # coor is itself a single frame of joint coordinates (index=joint, columns=dim), e.g. df_pc[block]
@@ -685,12 +678,14 @@ def plot_skeleton_grid(
             f"{t:.1f}" if isinstance(t, (int, float, np.floating)) else str(t)
             for t in labels
         ]
+    elif not titles:
+        titles = [''] * n
     elif len(titles) < n:
         raise ValueError(f"titles length ({len(titles)}) is less than the number of frames ({n}).")
 
     joints = _row_joints(rows[0])
     edge_idx = _names_to_indices(edges, joints)
-    tri_idx = _find_triangles(edge_idx) if len(edge_idx) else np.empty((0, 3), dtype=int)
+    tri_idx = _names_to_indices(faces, joints, bridge_missing=False, k=3)
 
     Vs = [_coor_row_to_V(row) for row in rows]
 
@@ -710,19 +705,10 @@ def plot_skeleton_grid(
     edges_m = _to_matlab_idx(edge_idx)
     faces_m = _to_matlab_idx(tri_idx)
     bounds_all_m = matlab.double(np.array(bounds_list).tolist())
-    save_as_m = save_as if save_as else ""
-    # view_m = _to_matlab_view(view)
 
     fig_handle = eng.plot_skeleton(
-        "grid", V_all_m, edges_m, faces_m, bounds_all_m, titles,
+        "grid", V_all_m, edges_m, faces_m, bounds_all_m, titles, joints,
         float(n_rows), float(n_cols),
-        # "save_as", save_as_m,
-        # "visible", bool(visible),
-        # "show_floor", bool(show_floor),
-        # "show_poles", bool(show_poles),
-        # "show_walls", bool(show_walls),
-        # "show_axis", bool(show_axis),
-        # "view_az_el", view_m,
         kwargs,
         nargout=1,
     )
@@ -743,6 +729,7 @@ def plot_skeleton_grid(
 def plot_skeleton_animation(
     coor,
     edges=None,
+    faces=None,
     fps=30,
     filename="animation.mp4",
     bounds='auto',
@@ -774,8 +761,12 @@ def plot_skeleton_animation(
         Frame sequence to render (recommended to pass a pre-sliced segment,
         e.g. coor.iloc[2400:2700]).
     edges : list or None
-        Skeleton connection relationships; None auto-calls
-        import_skeleton_config().
+        Skeleton bone connections; None auto-calls
+        import_skeleton_config(). A missing degree-2 joint is bridged.
+    faces : list or None
+        Surface face table (ordered triangles); None auto-calls
+        import_skeleton_faces(). A face referencing a missing joint is
+        dropped.
     fps : int
         Frame rate, default 30.
     filename : str
@@ -808,10 +799,12 @@ def plot_skeleton_animation(
 
     if edges is None:
         edges = import_skeleton_config()
+    if faces is None:
+        faces = import_skeleton_faces()
 
     joints = coor.iloc[0].index.get_level_values(0).unique().tolist()
     edge_idx = _names_to_indices(edges, joints)
-    tri_idx = _find_triangles(edge_idx) if len(edge_idx) else np.empty((0, 3), dtype=int)
+    tri_idx = _names_to_indices(faces, joints, bridge_missing=False, k=3)
 
     Vs = [_coor_row_to_V(coor.iloc[i]) for i in range(len(coor))]
 
@@ -837,7 +830,7 @@ def plot_skeleton_animation(
         extra += [k, v]    
 
     eng.plot_skeleton(
-        "animation", V_all_m, edges_m, faces_m, bounds_m, float(fps), filename,
+        "animation", V_all_m, edges_m, faces_m, bounds_m, joints, float(fps), filename,
         "visible", bool(visible),
         "show_floor", bool(show_floor),
         "show_poles", bool(show_poles),

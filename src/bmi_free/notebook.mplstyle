@@ -1,0 +1,10 @@
+figure.dpi: 100.0
+figure.figsize: 4, 3
+axes.unicode_minus: False
+legend.columnspacing: 1.0
+legend.framealpha: 0.6
+legend.handlelength: 1.0
+legend.handletextpad: 0.5
+font.family: Dengxian
+font.size: 8
+pdf.fonttype: 42

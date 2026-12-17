@@ -28,14 +28,15 @@ function varargout = plot_skeleton(mode, varargin)
 % Usage (normally called automatically by skeleton.py; no manual call needed):
 %
 %   fig = plot_skeleton('grid', V_all, edges, faces, bounds_all, titles, ...
-%                        n_rows, n_cols, Name, Value, ...)
+%                        joint_names, n_rows, n_cols, Name, Value, ...)
 %
-%   plot_skeleton('animation', V_all, edges, faces, bounds, fps, filename, ...
-%                 Name, Value, ...)   (no return value)
+%   plot_skeleton('animation', V_all, edges, faces, bounds, joint_names, ...
+%                 fps, filename, Name, Value, ...)   (no return value)
 %
 % Name-Value parameters common to both modes are documented in plot_cage():
-%   'show_floor', 'show_poles', 'show_walls', 'show_axis', 'view_az_el'
-%   ('grid' additionally has 'save_as', 'visible'; 'animation' additionally has 'visible')
+%   'show_floor', 'show_poles', 'show_walls', 'show_axis', 'view'
+%   (plus the skeleton drawing options color_limb, marker_joint, vert_color,
+%    vert_size, line_width, leg_ratio, face_color, face_alpha, edge_color)
 
 switch mode
     case 'grid'
@@ -54,7 +55,7 @@ end
 %  Two top-level functions: grid (including single frame) / animation
 %% ============================================================
 
-function fig = plot_skeleton_grid(V_all, edges, faces, bounds_all, titles, n_rows, n_cols, opts)
+function fig = plot_skeleton_grid(V_all, edges, faces, bounds_all, titles, joint_names, n_rows, n_cols, opts)
 %PLOT_SKELETON_GRID single-frame / multi-frame grid plotting (tiledlayout subplots)
 %
 % Single-frame case: pass V_all as [1 x N x 3] with n_rows=n_cols=1; internally
@@ -68,17 +69,23 @@ function fig = plot_skeleton_grid(V_all, edges, faces, bounds_all, titles, n_row
 %   bounds_all : T x 6 double, each frame's [xmin xmax ymin ymax zmin zmax];
 %                [] uses plot_cage's default cage range for every frame
 %   titles     : 1 x T cell, title for each subplot; {} adds no titles
+%   joint_names: 1 x N cell of char, joint names (one per column of V_all);
+%                used to classify midline/left/right joints and limbs by name
 %   n_rows, n_cols : grid row/column count (usually 1, 1 when T=1; tiledlayout only
 %                    uses the first T cells from nexttile, extra cells are left blank)
 %
-% Name-Value parameters:
-%   save_as     : char, full path to save the .fig file; '' means no save (default)
+% Name-Value parameters (stored in the opts struct):
 %   visible     : logical, whether to show the figure window, default true
 %   show_floor  : logical, whether to draw the floor grid, default false
 %   show_poles  : logical, whether to draw the cage climbing poles, default false
 %   show_walls  : logical, whether to draw the wall grid lines + F/L labels, default false
-%   show_axis   : logical, whether to show axis ticks, default false
-%   view_az_el  : 1 x 2 [az, el]; [] uses plot_cage's default view
+%   show_axis   : logical, whether to show the axis frame, default true
+%   view        : 1 x 2 [az, el]; [] uses plot_cage's default view
+%   color_limb  : logical, color left/right limbs blue/red, default false
+%   marker_joint: logical, distinct markers for midline/left/right joints
+%   vert_color  : N x 3 joint RGB ([] = black); vert_size : joint marker size
+%   line_width  : edge line width; leg_ratio : leg-edge width multiplier
+%   face_color / face_alpha / edge_color : triangular-face appearance
 %
 % Output:
 %   fig : figure handle, so the Python side can continue with savefig / exportgraphics etc.
@@ -89,16 +96,10 @@ arguments
     faces (:,3) double = zeros(0,3)
     bounds_all (:,6) double = zeros(0,6)
     titles (1,:) cell = {}
+    joint_names (1,:) cell = {}
     n_rows (1,1) double {mustBePositive, mustBeInteger} = 1
     n_cols (1,1) double {mustBePositive, mustBeInteger} = 1
     opts struct = struct
-    % opts.save_as (1,:) char = ''
-    % opts.visible (1,1) logical = true
-    % opts.show_floor (1,1) logical = false
-    % opts.show_poles (1,1) logical = false
-    % opts.show_walls (1,1) logical = false
-    % opts.show_axis (1,1) logical = false
-    % opts.view_az_el double = []
 end
 
 n = size(V_all, 1);
@@ -127,21 +128,17 @@ for k = 1:n
 
     plot_cage(ax, opts);
     camzoom(ax, 1.3);
-    plot_skeleton_core(ax, V, edges, faces, opts);
+    plot_skeleton_core(ax, V, edges, faces, joint_names, opts);
 
     if ~isempty(titles) && k <= numel(titles) && ~isempty(titles{k})
         title(ax, titles{k}, 'Interpreter', 'none');
     end
 end
 
-if get(opts, 'save_as', false)
-    savefig(fig, opts.save_as);
-end
-
 end
 
 
-function plot_skeleton_animation(V_all, edges, faces, bounds, fps, filename, opts)
+function plot_skeleton_animation(V_all, edges, faces, bounds, joint_names, fps, filename, opts)
 %PLOT_SKELETON_ANIMATION generate a skeleton animation video
 %
 % Build the scene only once (one plot_cage + one plot_skeleton_core to get the
@@ -154,31 +151,39 @@ function plot_skeleton_animation(V_all, edges, faces, bounds, fps, filename, opt
 %   edges      : M x 2 double, line indices; pass [] when none
 %   faces      : F x 3 double, triangular face indices; pass [] when none
 %   bounds     : 1 x 6 double, axis range (fixed during the animation); [] uses the default
+%   joint_names: 1 x N cell of char, joint names (one per column of V_all);
+%                used to classify midline/left/right joints and limbs by name
 %   fps        : frame rate, default 30
 %   filename   : output mp4 file path, default 'animation.mp4'
 %
-% Name-Value parameters (same as plot_skeleton_grid, except save_as):
-%   visible, show_floor, show_poles, show_walls, show_axis, view_az_el
+% Name-Value parameters (same as plot_skeleton_grid):
+%   visible, show_floor, show_poles, show_walls, show_axis, view,
+%   color_limb, marker_joint, vert_color, vert_size, line_width,
+%   leg_ratio, face_color, face_alpha, edge_color
 
 arguments
     V_all (:,:,:) double
     edges (:,2) double = zeros(0,2)
     faces (:,3) double = zeros(0,3)
     bounds (1,:) double = []
+    joint_names (1,:) cell = {}
     fps (1,1) double {mustBePositive} = 30
     filename (1,:) char = 'animation.mp4'
     opts.visible (1,1) logical = true
     opts.show_floor (1,1) logical = false
     opts.show_poles (1,1) logical = false
     opts.show_walls (1,1) logical = false
-    opts.show_axis (1,1) logical = false
-    opts.view double = []
+    opts.show_axis (1,1) logical = true
+    opts.view (1,2) double = [150, 10]
     opts.vert_color (:,3) double = zeros(0,3)
     opts.vert_size (1,1) double = 20
     opts.color_limb (1,1) logical = false
-    opts.line_width (1,1) double = 1    
+    opts.marker_joint (1,1) logical = false
+    opts.line_width (1,1) double = 1
+    opts.leg_ratio (1,1) double = 3
     opts.face_color = 'w'
     opts.face_alpha (1,1) double = 0.7
+    opts.edge_color = 'k'
 end
 
 numFrames = size(V_all, 1);
@@ -193,7 +198,7 @@ opts.bound = bounds;
 plot_cage(ax, opts);
 
 V0 = squeeze(V_all(1, :, :));
-[hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V0, edges, faces, opts);
+[hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V0, edges, faces, joint_names, opts);
 
 for frame = 1:numFrames
     V = squeeze(V_all(frame, :, :));
@@ -244,12 +249,12 @@ function ax = plot_cage(ax, opts)
 %   ax : target axes handle; [] or omitted creates a new figure + axes
 %
 % Name-Value parameters:
-%   bounds      : 1x6 [xmin xmax ymin ymax zmin zmax]; [] uses the default cage range
+%   bound       : 1x6 [xmin xmax ymin ymax zmin zmax]; [] uses the default cage range
 %   show_floor  : logical, whether to draw the floor grid, default false
 %   show_poles  : logical, whether to draw the cage climbing poles, default false
 %   show_walls  : logical, whether to draw the wall grid lines + F/L labels, default false
-%   show_axis   : logical, whether to show axis ticks, default false
-%   view_az_el  : 1x2 [az, el] (same definition as MATLAB's built-in view(az,el));
+%   show_axis   : logical, whether to show the axis frame, default true
+%   view        : 1x2 [az, el] (same definition as MATLAB's built-in view(az,el));
 %                 [] uses the default [150, 10]
 
 arguments
@@ -259,8 +264,8 @@ arguments
     % opts.show_floor (1,1) logical = false
     % opts.show_poles (1,1) logical = false
     % opts.show_walls (1,1) logical = false
-    % opts.show_axis (1,1) logical = false
-    % opts.view_az_el double = []
+    % opts.show_axis (1,1) logical = true
+    % opts.view (1,2) double = [150, 10]
 end
 
 if isempty(ax)
@@ -345,22 +350,24 @@ surf(X, Y, Z, 'FaceColor', 'none', 'EdgeColor', [.8, .8, .8]);
 end
 
 
-function [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces, opts)
+function [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces, joint_names, opts)
 %PLOT_SKELETON_CORE draw the skeleton body (points + lines + triangular faces) on the given axes
 %
-%   [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces)
+%   [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces, joint_names, opts)
 %
 % Shared by plot_skeleton_grid (called once per subplot) and
 % plot_skeleton_animation (called once, then updates the returned handles in the loop).
 %
 % Input:
-%   ax    : target axes handle
-%   V     : N x 3 vertex coordinate matrix
-%   edges : M x 2 line vertex index matrix; pass [] when none
-%   faces : F x 3 triangular face vertex index matrix (auto-detected from edges); pass [] when none
+%   ax          : target axes handle
+%   V           : N x 3 vertex coordinate matrix
+%   edges       : M x 2 line vertex index matrix; pass [] when none
+%   faces       : F x 3 triangular face vertex index matrix; pass [] when none
+%   joint_names : 1 x N cell of char, joint names (one per column of V); used to
+%                 classify midline / left / right joints and limbs by name
 %
-% Output (graphics object handles, used to update XData/YData/ZData/Vertices in the animation loop):
-%   hVerts : vertex scatter3 handle
+% Output (graphics object handles, updated in the animation loop):
+%   hVerts : vertex scatter3 handle (a 1x3 cell when marker_joint is enabled)
 %   hEdges : line plot3 handle array (empty gobjects array when there are no edges)
 %   hFaces : triangular face patch handle ([] when there are no faces)
 
@@ -369,68 +376,48 @@ arguments
     V (:,3) double
     edges (:,2) double = zeros(0,2)
     faces (:,3) double = zeros(0,3)
+    joint_names (1,:) cell = {}
     opts struct = struct
-    % opts.line_width = 1
-    % opts.face_color = 'w'
-    % opts.face_alpha = 0.7
-    % opts.edge_color = 'k'
 end
 
 axes(ax); hold(ax, 'on');
+
+if isempty(joint_names)
+    joint_names = arrayfun(@(k) sprintf('J%d', k), 1:size(V, 1), 'UniformOutput', false);
+end
+[left_idx, right_idx, mid_idx] = classify_joints(joint_names);
+leg_idx = find(contains(joint_names, 'Hip') | contains(joint_names, 'Knee') | contains(joint_names, 'Ankle'));
+
 c = get(opts, 'vert_color', []);
 if isempty(c), c = zeros(size(V, 1), 3); end
 
 if get(opts, 'marker_joint', false)
-
-    % middle
-    idx = [1:3, 10:11];
-    hVerts1 = scatter3(ax, V(idx,1), V(idx,2), V(idx,3), get(opts, 'vert_size', 10), c(idx, :), 'filled', 'd');
-    % left
-    idx = [4:6, 12:14 ];
-    hVerts2 = scatter3(ax, V(idx,1), V(idx,2), V(idx,3), get(opts, 'vert_size', 30), c(idx, :), 'filled', '<');
-    % right
-    idx = [7:9, 15:17];
-    hVerts3 = scatter3(ax, V(idx,1), V(idx,2), V(idx,3), get(opts, 'vert_size', 30), c(idx, :), 'filled', '>');
+    hVerts1 = scatter3(ax, V(mid_idx,1), V(mid_idx,2), V(mid_idx,3), get(opts, 'vert_size', 10), c(mid_idx, :), 'filled', 'd');
+    hVerts2 = scatter3(ax, V(left_idx,1), V(left_idx,2), V(left_idx,3), get(opts, 'vert_size', 30), c(left_idx, :), 'filled', '<');
+    hVerts3 = scatter3(ax, V(right_idx,1), V(right_idx,2), V(right_idx,3), get(opts, 'vert_size', 30), c(right_idx, :), 'filled', '>');
     hVerts = {hVerts1, hVerts2, hVerts3};
 else
     hVerts = scatter3(ax, V(:,1), V(:,2), V(:,3), get(opts, 'vert_size', 20), c(:, :), 'filled', 'o');
 end
 
-% idx1 = [1:3, 10:11];
-% idx2 = [4:6, 12:14];
-% idx3 = [7:9, 15:17]; 
-% 
-% markers = [ ...
-%     repmat({'d'}, 1, numel(idx1)), ... % middle: diamond
-%     repmat({'<'}, 1, numel(idx2)), ... % left: left triangle
-%     repmat({'>'}, 1, numel(idx3))  ... % right: right triangle
-% ];
-% 
-% hVerts = scatter3(ax, V(:,1), V(:,2), V(:,3), ...
-%     get(opts, 'vert_size', 10), 'k', 'filled');
-% 
-% hVerts.Marker = markers; 
-
-
-
 hEdges = gobjects(size(edges,1), 1);
 for i = 1:size(edges,1)
-    edge_color = 'k';
+    e = edges(i,:);
+    edge_color = get(opts, 'edge_color', 'k');
     if get(opts, 'color_limb', false)
-        if any(i == [7, 8, 20, 21])
-            edge_color =  [31, 119, 180] / 255;
-        elseif any(i == [9, 10, 22, 23])
-            edge_color =  [214, 39, 40] / 255;
+        if all(ismember(e, left_idx))
+            edge_color = [31, 119, 180] / 255;
+        elseif all(ismember(e, right_idx))
+            edge_color = [214, 39, 40] / 255;
         end
-
     end
 
     lw = get(opts, 'line_width', 1);
-    if any(ismember(edges(i,:), 12:17))
+    if any(ismember(e, leg_idx))
         lw = lw * get(opts, 'leg_ratio', 3);
     end
 
-    pts = V(edges(i,:), :);
+    pts = V(e, :);
     hEdges(i) = plot3(ax, pts(:,1), pts(:,2), pts(:,3), 'Color', edge_color, 'LineWidth', lw);
 end
 
@@ -446,11 +433,17 @@ if ~isempty(faces)
         'EdgeColor', get(opts, 'edge_color', 'k'));
 end
 
-if get(opts, 'cam_target', false)
-    camtarget(V(10, :));
 end
 
+
+function [left_idx, right_idx, mid_idx] = classify_joints(joint_names)
+%CLASSIFY_JOINTS split joint indices into left / right / midline by name suffix.
+%   Joints ending with "(L)" / "(R)" are left / right; the rest are midline.
+left_idx = find(contains(joint_names, '(L)'));
+right_idx = find(contains(joint_names, '(R)'));
+mid_idx = find(~(contains(joint_names, '(L)') | contains(joint_names, '(R)')));
 end
+
 
 function v = get(opts, k, default)
 if isfield(opts, k), v = opts.(k); else, v=default; end

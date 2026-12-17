@@ -330,7 +330,7 @@ def import_config_skeleton_file():
         config = safe_load(f)    
         return config
     
-def import_joints(categories=True):
+def import_joints(categories=True, key='joints'):
     """
     Import the joint name list.
 
@@ -339,6 +339,8 @@ def import_joints(categories=True):
     categories : bool
         If True, return a pd.Categorical (preserving definition order);
         otherwise return a plain list.
+    key : str
+        Key in the skeleton configuration file to extract.
 
     Returns
     -------
@@ -346,7 +348,7 @@ def import_joints(categories=True):
         List of joint names.
     """
     config = import_config_skeleton_file()
-    joints = config['joints']
+    joints = config[key]
     if categories:
         joints = pd.Categorical(joints, categories=joints, ordered=True)
     
@@ -364,6 +366,21 @@ def import_skeleton_config():
     config = import_config_skeleton_file()
     edges = config['skeleton']
     return edges
+
+def import_skeleton_faces():
+    """
+    Import the skeleton surface faces (ordered triangle table).
+
+    Returns
+    -------
+    list of list
+        Surface faces, each element being [joint_a, joint_b, joint_c] in the
+        order they should be triangulated. Entries referencing a missing
+        joint are dropped by the consumer.
+    """
+    config = import_config_skeleton_file()
+    faces = config.get('faces', [])
+    return faces
 
 def import_annots(block=None, raw=None):
     """

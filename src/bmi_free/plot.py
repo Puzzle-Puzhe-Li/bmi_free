@@ -1,3 +1,4 @@
+import json
 import os
 import time
 import inspect
@@ -13,33 +14,16 @@ import matplotlib.ticker as ticker
 import matplotlib.gridspec as gridspec
 import mne
 
-from bmi_free.io import import_joints
+from bmi_free.io import path
 
 
-palette = {'monkey':
-           {'A': '#6B4F3F', 'B': "#BCA07F", 'C': "#9D5511"},
-           'joint':
-           dict(zip(import_joints(),
-                    [
-               (0.5, 0.5, 0.1),
-               (0.5, 0.5, 0.3),
-               (0.5, 0.5, 0.5),
-               (0.5, 0.65, 0.5),
-               (0.5, 0.8, 0.5),
-               (0.5, 0.95, 0.5),
-               (0.35, 0.5, 0.5),
-               (0.2, 0.5, 0.5),
-               (0.05, 0.5, 0.5),
-               (0.5, 0.5, 0.7),
-               (0.5, 0.5, 0.9),
-               (0.65, 0.5, 0.5),
-               (0.8, 0.5, 0.5),
-               (0.95, 0.5, 0.5),
-               (0.5, 0.35, 0.5),
-               (0.5, 0.2, 0.5),
-               (0.5, 0.05, 0.5),
-           ]))
-           }
+def _load_palette():
+    """Load the color palette from ``palette.json`` in the config folder."""
+    with open(path['config'] / 'palette.json', encoding='utf-8') as f:
+        return json.load(f)
+
+
+palette = _load_palette()
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
