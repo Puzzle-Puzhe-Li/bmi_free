@@ -13,6 +13,32 @@ for folder in path_proj.iterdir():
 # Raw data is stored separately; its path is set via RAW_DATA_DIR in .env.
 path['raw'] = Path(config("RAW_DATA_DIR"))
 
+
+def get_path(name):
+    """
+    Return the path for a named data folder.
+
+    When the folder does not exist under the project data root, print a
+    warning and return a non-existent path so callers can skip loading it,
+    instead of raising a KeyError.
+
+    Parameters
+    ----------
+    name : str
+        Folder name under the project data directory.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the folder.
+    """
+    p = path.get(name)
+    if p is None:
+        p = path_proj / name
+        print(f"[WARN] 数据目录不存在，跳过加载: {p}")
+    return p
+
+
 def sn2loc(sn):
     """
     Map a camera serial number (sn) to its corresponding recording location.

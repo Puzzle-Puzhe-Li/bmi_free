@@ -1,0 +1,1 @@
+"""Blink annotation tool for multi-camera synchronization (bmi_free sub-package)."""

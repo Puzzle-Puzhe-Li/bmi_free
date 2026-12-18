@@ -1,0 +1,128 @@
+"""Global configuration. Tune parameters only in this file."""
+from pathlib import Path
+
+import numpy as np
+
+from bmi_free.io import get_path, path_proj
+
+# ---- Data locations ----
+# The data root and its subdirectories are resolved by bmi_free.io
+# (see PROJ_DATA_DIR in .env).
+BLOCKS = ["A00", "B00", "B01"]
+
+
+def eeg_path(block):
+    return get_path("ecog") / f"ecog_{block}_prep.bdf"
+
+
+def kinematics_path(block):
+    return get_path("coor") / f"cartesian_vel_norm_{block}.csv"
+
+
+TARGET_FS = 500                    # EEG display sampling rate (Hz)
+CACHE_DIR = path_proj / "cache"    # downsampling cache
+
+# ---- Timing ----
+WINDOW_SEC = 10.0                  # window length (s); the playhead stays centered
+SAMPLE_START_KEY = "sample_start"  # BDF annotation marking the motion-data time zero
+VIDEO_START_KEY = "video_start"    # BDF annotation marking the video time zero
+EEG_OFFSET = 5.0                   # default offset (s) when the sample_start annotation is missing
+FPS = 30
+PLAYBACK_RATES = [0.25, 0.5, 1, 2, 4, 8, 16, 32]
+
+# ---- Layout ----
+STRETCH_KINEMATICS = 10
+STRETCH_EEG = 32
+STRETCH_ICA = 16
+STRETCH_INV = 1
+STRETCH_TFR = 10
+AXIS_WIDTH = 70                    # left channel-name gutter width, shared across panels for alignment
+START_MAXIMIZED = True             # start maximized
+
+# ---- Involvement ----
+def involvement_path(block):
+    # return get_path("videos") / f"involvement_{block}_sorted2.csv"
+    return get_path("videos") / f"involvement_{block}_edited.csv"
+
+INVOLVEMENT_ORDER = ["Resting", "Partial-body", "Whole-body"]   # legend order
+INVOLVEMENT_DEFAULT_COLOR = (200, 200, 200)                     # color for unknown categories
+
+# ---- EEG display ----
+UV_PER_SPACING = 20.0              # initial sensitivity: µV per channel spacing
+GAIN_STEP = 1.25                   # sensitivity multiplier per ↑/↓ press
+REMOVE_WINDOW_MEAN = True          # subtract the in-window mean to avoid baseline drift pushing curves off screen
+
+# ---- ICA ----
+def ica_path(block):
+    return get_path("ecog") / f"ecog_{block}_cropped_filtered_rereferred_annotated_+ic.bdf"
+
+def ica_img_dir(block):
+    return get_path("ecog") / "ica" / block
+
+ICA_TOPOMAP_NAME = "topomap.png"
+
+def ica_fif_path(block):
+    return get_path("ecog") / f"ica_{block}.fif"
+
+def ica_annotation_path(block):
+    return get_path("ecog") / f"ecog_{block}_cropped_filtered_rereferred_+ic_annotations.csv"
+
+ICA_PREFIX = "ICA"                 # keep only channels whose name starts with this prefix (case-insensitive)
+ICA_UV_PER_SPACING = 60.0          # ICA panel initial sensitivity; tune to the actual amplitude
+
+# ---- Blink markers ----
+def blink_path(block):
+    return get_path("sync") / f"blink_frames_{block}.xlsx"
+
+BLINK_COLOR = (70, 70, 70)         # dark gray
+BLINK_TICK_HEIGHT = 0.35           # short tick height (in channel spacings)
+
+# ---- Video ----
+def video_path(block):
+    return get_path("videos") / "viz" / f"kinetics_video_grid_layout_{block}.mp4"
+
+def sync_model_path(block):
+    return get_path("sync") / f"model_sync_{block}_video2ecog.pkl"
+
+USE_VIDEO_SYNC = True              # use the sync model intercept to correct the video timeline
+
+VIDEO_OFFSET = 0.0                 # video time-zero offset (s) relative to the motion time zero; 0 when aligned
+VIDEO_MAX_SKIP = 40                # sequential read when advancing no more than this many frames, else seek
+VIDEO_MIN_FRAC = 0.22              # minimum video column fraction of the window width
+VIDEO_MAX_FRAC = 0.45              # maximum video column fraction of the window width
+WINDOW_SCREEN_FRAC = (0.95, 0.92)  # window size as a (width, height) fraction of the available screen
+
+# ---- Kinematics display ----
+KINEMATICS_YPAD_TOP = 2.0
+KINEMATICS_PER_SPACING = 10        # initial sensitivity: this percentile of all values per channel spacing
+
+def kinematics_alt_path(block):
+    return get_path("coor") / f"segment_angvel_{block}.csv"
+
+def kinematics_bad_path(block):
+    return get_path("coor") / f"annots_{block}_bad_miss.xlsx"
+
+def peak_path(block, frame):
+    return get_path("coor") / "peak_times" / f"peak_times_whole_vel_{frame}_{block}.csv"
+
+PEAK_DOT_SIZE = 6
+
+KINEMATICS_ALT_PER_SPACING = 100
+KINEMATICS_ALT_LABEL = "Local velocity (deg/s)"
+
+# ---- TFR ----
+TFR_FREQS = np.arange(2, 150, 2)   # frequencies (Hz)
+TFR_N_CYCLES_RANGE = (3, 15)       # n_cycles = freqs/2, clamped to this range
+TFR_FS = 50                        # TFR time resolution (Hz); must divide TARGET_FS
+TFR_DB_RANGE = (-120, -80)         # color scale range (dB, relative to 1 V²)
+DEFAULT_TFR_CHANNEL = "L12"
+
+# ---- Colors ----
+LINE_COLOR = (30, 30, 30)          # default line color when no color is found
+_ROOT = Path(__file__).resolve().parent
+CHANNEL_CMAP_PATH = _ROOT / "channel_cmap.json"   # EEG channel color table
+CHANNEL_ORDER_PATH = _ROOT / "channel_order.txt"
+JOINT_CMAP_PATH = _ROOT / "joint_cmap.json"       # joint color table
+INVOLVEMENT_CMAP_PATH = _ROOT / "involvement_cmap.json"
+
+USE_OPENGL = False                 # try True if curve rendering is sluggish

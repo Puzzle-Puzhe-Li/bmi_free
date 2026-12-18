@@ -1,0 +1,779 @@
+"""Entry point: python -m bmi_free.browser.main [block]   e.g. python -m bmi_free.browser.main A00"""
+import sys
+
+import numpy as np
+import pandas as pd
+import pyqtgraph as pg
+from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
+
+from . import config
+from .clock import Clock
+from .eeg_loader import apply_channel_order, load_eeg
+from .signal_panel import SignalPanel, load_colors
+from .video_panel import VideoPanel
+from .tfr_panel import TFRPanel
+from .involvement_panel import InvolvementPanel
+
+from .kinematics_loader import (load_kinematics_csv, load_blink_times,
+                                load_video_sync, load_involvement_table, load_bad_spans,
+                                load_kinematics_bad_spans, read_kinematics_bad_spans, load_peak_times)
+from .involvement_model import CLEAR_LABEL, InvolvementModel
+from .selection import SelectionHost, SelectionOverlay, SelectionController
+from .ica_colors import compute_ica_colors
+from .overview_bar import OverviewBar
+
+
+class HelpDialog(QtWidgets.QDialog):
+    ROWS = [
+        ("Keyboard", None),
+        ("Space", "Play / pause"),
+        ("← / →", "Back / forward 1 s"),
+        ("PgUp / PgDn", "Back / forward 10 s"),
+        ("Shift + ← / →", "Previous / next segment start"),
+        ("Ctrl + ← / →", "Back / forward 1 frame"),
+        ("G", "Go to time (sample / video time, Enter to jump)"),
+        ("Numpad + / -", "Zoom vertical scale in / out"),
+        ("* / /", "Playback rate up / down"),
+        ("Home / End", "Jump to start / end"),
+        ("Ctrl + Z", "Undo involvement edit"),
+        ("H", "Toggle this help"),
+        ("Mouse", None),
+        ("Double-click EEG channel name", "Switch TFR channel"),
+        ("Double-click TFR y-axis ticks", "Toggle linear / log frequency axis"),
+        ("Drag while paused", "Select a time range and set involvement"),
+        ("Right-click involvement bar", "Undo / import / export"),
+        ("Right-click kinematics panel", "Import / export kinematics bad spans"),
+        ("Click progress bar or color bar", "Jump to the corresponding time"),
+        ("Alt + left-click ICA channel name", "View that IC in detail"),
+        ("Click ICA y-axis label", "View topomap of all ICs"),
+    ]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Shortcuts & help")
+        html = ["<table cellspacing='4'>"]
+        for k, v in self.ROWS:
+            if v is None:
+                html.append(f"<tr><td colspan='2'><b>{k}</b></td></tr>")
+            else:
+                html.append(
+                    f"<tr><td><code>{k}</code>&nbsp;&nbsp;&nbsp;</td><td>{v}</td></tr>")
+        html.append("</table>")
+        lab = QtWidgets.QLabel("".join(html))
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(lab)
+
+    def keyPressEvent(self, e):
+        if e.key() == QtCore.Qt.Key.Key_H:
+            self.accept()
+        else:
+            super().keyPressEvent(e)
+
+
+class GotoDialog(QtWidgets.QDialog):
+    def __init__(self, t_sample, t_video, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Go to time")
+        self.kind = None
+        self.value = 0.0
+        self.sample_edit = QtWidgets.QLineEdit(f"{t_sample:.2f}")
+        self.video_edit = QtWidgets.QLineEdit(self._fmt_mmss(t_video))
+        form = QtWidgets.QFormLayout(self)
+        form.addRow("Sample time (s)", self.sample_edit)
+        form.addRow("Video time (mm:ss)", self.video_edit)
+        self.sample_edit.returnPressed.connect(
+            lambda: self._submit("sample", self.sample_edit))
+        self.video_edit.returnPressed.connect(
+            lambda: self._submit("video", self.video_edit))
+        self.sample_edit.selectAll()
+
+    @staticmethod
+    def _fmt_mmss(s):
+        cs = int(round(abs(s) * 100))
+        m, r = divmod(cs, 6000)
+        return f"{'-' if s < 0 else ''}{m:02d}:{r / 100:05.2f}"
+
+    @staticmethod
+    def _parse_mmss(text):
+        text = text.strip()
+        neg = text.startswith("-")
+        v = 0.0
+        for p in text.lstrip("-").split(":"):
+            v = v * 60 + float(p)
+        return -v if neg else v
+
+    def _submit(self, kind, edit):
+        try:
+            v = self._parse_mmss(edit.text()) if kind == "video" else float(
+                edit.text().strip())
+        except ValueError:
+            return
+        self.kind, self.value = kind, v
+        self.accept()
+
+
+class JumpSlider(QtWidgets.QSlider):
+    """Click anywhere on the slider to jump directly."""
+
+    def mousePressEvent(self, e):
+        if e.button() == QtCore.Qt.MouseButton.LeftButton:
+            v = QtWidgets.QStyle.sliderValueFromPosition(
+                self.minimum(), self.maximum(), int(e.position().x()), self.width())
+            self.setValue(v)
+        super().mousePressEvent(e)
+
+
+class MainWindow(QtWidgets.QWidget):
+
+    def __init__(self, eeg, kinematics, block, ica=None):
+        super().__init__()
+        self.setWindowTitle(f"EEG Browser - block {block}")
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+        QtWidgets.QApplication.instance().focusChanged.connect(lambda *_: self.setFocus() if not self.isActiveWindow()
+                                                               or not isinstance(QtWidgets.QApplication.focusWidget(), QtWidgets.QLineEdit) else None)
+
+        # Position of motion-data time zero on the EEG timeline
+        if eeg.sample_start is not None:
+            self.t0, self.t0_src = eeg.sample_start, "BDF annotation"
+        else:
+            self.t0, self.t0_src = config.EEG_OFFSET, "default offset"
+
+        # Position of video time zero on the EEG timeline
+        self.video_slope, self.video_intercept = (load_video_sync(config.sync_model_path(block))
+                                                  if config.USE_VIDEO_SYNC else (1.0, 0.0))
+        print(f"[sync] video slope {self.video_slope:.6f}, intercept {self.video_intercept:.4f} s")
+        if eeg.video_start is not None:
+            self.v0, self.v0_src = eeg.video_start + \
+                config.VIDEO_OFFSET + self.video_intercept, "BDF annotation"
+        else:
+            self.v0, self.v0_src = self.t0 + config.VIDEO_OFFSET + \
+                self.video_intercept, "sample_start fallback"
+
+        # Blink times: eog_time is relative to video_start, converted to EEG time
+        vbase = eeg.video_start if eeg.video_start is not None else self.t0
+        blink_rel = load_blink_times(config.blink_path(block))
+        self.blink_times = blink_rel + vbase
+        print(f"[blink] {len(blink_rel)} events, base {vbase:.3f} s")
+
+        self.clock = Clock(eeg.duration, fps=config.FPS, parent=self)
+
+        # Video (skip when missing or unreadable; the rest keeps working)
+        self.video_panel = None
+        vpath = config.video_path(block)
+        if vpath.exists():
+            try:
+                self.video_panel = VideoPanel(
+                    vpath, self.clock, t_offset=self.v0, slope=self.video_slope)
+            except OSError as ex:
+                print(f"[video] {ex}")
+        else:
+            print(f"[video] not found: {vpath}")
+
+        # Frame rate for single-frame stepping; prefer the real video FPS, else config.FPS
+        self.frame_fps = (self.video_panel.fps if self.video_panel is not None else config.FPS) / self.video_slope
+        W, H, video_w = self._plan_geometry()
+        self.resize(W, H)
+
+        bad_spans = [(a + self.t0, b + self.t0) for a, b in load_bad_spans(config.ica_annotation_path(block))]
+        kinematics_bad = [(a + self.t0, b + self.t0) for a, b in load_kinematics_bad_spans(config.kinematics_bad_path(block))]
+        print(f"[kinematics bad span] {len(kinematics_bad)} spans")
+        print(f"[bad span] {len(bad_spans)} spans")
+
+        self.kinematics_panel = SignalPanel(
+            kinematics.data, kinematics.names, kinematics.fs, self.clock,
+            colors=load_colors(config.JOINT_CMAP_PATH),
+            t_offset=self.t0 + kinematics.t_start,
+            unit_per_spacing=config.KINEMATICS_PER_SPACING, remove_mean=False,
+            zero_baseline=True, show_time_axis=False, axis_zero=self.t0,
+            ylabel="Joint velocity (cm/s)", y_top_pad=config.KINEMATICS_YPAD_TOP, shade=kinematics_bad)
+
+        self.eeg_panel = SignalPanel(
+            eeg.data, eeg.names, eeg.fs, self.clock,
+            colors=load_colors(config.CHANNEL_CMAP_PATH),
+            t_offset=0.0,
+            unit_per_spacing=config.UV_PER_SPACING, remove_mean=config.REMOVE_WINDOW_MEAN,
+            zero_baseline=False, show_time_axis=False, axis_zero=self.t0,
+            marks=self.blink_times, mark_color=config.BLINK_COLOR,
+            mark_height=config.BLINK_TICK_HEIGHT,
+            ylabel="EEG (μV)", shade=bad_spans)
+
+        self.ica_panel = None
+        if ica is not None:
+            if ica.sample_start is not None:
+                ica_off = self.t0 - ica.sample_start
+            else:
+                print("[ICA] no sample_start annotation; treating t_offset=0")
+                ica_off = 0.0
+            print(f"[ICA] {ica.data.shape[0]} components, {ica.duration:.2f} s, "
+                  f"sample_start = {ica.sample_start}, t_offset = {ica_off:.3f}")
+
+            # ---- Color components by channel weights ----
+            ica_colors, ica_labels = {}, {}
+            fp = config.ica_fif_path(block)
+            if fp.exists():
+                try:
+                    ica_colors, ica_labels = compute_ica_colors(
+                        fp, ica.names, load_colors(config.CHANNEL_CMAP_PATH))
+                except Exception as ex:
+                    print(f"[ICA] failed to read weights; leaving uncolored: {ex}")
+            else:
+                print(f"[ICA] not found: {fp}; leaving uncolored")
+
+            disp_names = [ica_labels.get(n.strip(), n) for n in ica.names]
+            self._ica_name_map = {d: n.strip() for d, n in zip(disp_names, ica.names)}
+            self.ica_panel = SignalPanel(
+                ica.data, disp_names, ica.fs, self.clock,
+                colors={ica_labels[k]: v for k, v in ica_colors.items()},
+                t_offset=ica_off,
+                unit_per_spacing=config.ICA_UV_PER_SPACING,
+                remove_mean=config.REMOVE_WINDOW_MEAN,
+                zero_baseline=False, show_time_axis=False, axis_zero=self.t0,
+                ylabel="ICA", shade=bad_spans)
+            self.ica_panel.setMinimumSize(100, 50)
+
+        inv_df = load_involvement_table(config.involvement_path(block))
+        self.inv_model = InvolvementModel(inv_df, self.t0, parent=self)
+        print(f"[involvement] {len(self.inv_model.segs)} segments")
+        self.inv_panel = InvolvementPanel(self.inv_model, self.clock,
+                                          axis_zero=self.t0, block=block)
+        if self.video_panel is not None:
+            self.video_panel.inv_color_at = self._inv_color_at
+            self.inv_model.changed.connect(self.video_panel.update)
+
+        extra = None
+        if ica is not None:
+            extra = {f"{block}_ica": (ica.data, [n.strip() for n in ica.names], ica_off)}
+        self.tfr_panel = TFRPanel(
+            eeg.data, eeg.names, eeg.fs, self.clock,
+            axis_zero=self.t0, cache_tag=block,
+            channel=config.DEFAULT_TFR_CHANNEL,
+            video_t0=self.v0 if self.video_panel is not None else None,
+            video_slope=self.video_slope,
+            extra=extra)
+
+        for p in (self.kinematics_panel, self.eeg_panel, self.tfr_panel):
+            p.setMinimumSize(100, 50)
+        self.inv_panel.setMinimumSize(100, 28)
+
+        self._updating = False
+        self.user_bad = {"eeg": [], "kinematics": []}
+        NF = QtCore.Qt.FocusPolicy.NoFocus     # Keep arrow keys and space handled by the main window
+
+        self.btn = QtWidgets.QPushButton("▶ Play")
+        self.btn.setFocusPolicy(NF)
+        self.btn.setFixedWidth(80)
+
+        self.slider = JumpSlider(QtCore.Qt.Orientation.Horizontal)
+        self.slider.setRange(0, int(eeg.duration * 10))
+        self.slider.setFocusPolicy(NF)
+
+        self.time_label = QtWidgets.QLabel()
+        self.time_label.setMinimumWidth(340)
+
+        self.rate_box = QtWidgets.QComboBox()
+        self.rate_box.setFocusPolicy(NF)
+        for s in config.PLAYBACK_RATES:
+            self.rate_box.addItem(f"{s:g}x", s)
+        self.rate_box.setCurrentIndex(config.PLAYBACK_RATES.index(1))
+
+        self.mean_chk = QtWidgets.QCheckBox("Subtract window mean (EEG)")
+        self.mean_chk.setChecked(config.REMOVE_WINDOW_MEAN)
+        self.mean_chk.setFocusPolicy(NF)
+
+        self.info = QtWidgets.QLabel()
+        self.hint = QtWidgets.QLabel("H: shortcuts & help")
+
+        self.overview = OverviewBar(self.inv_model, self.clock, height=4)
+        slider_col = QtWidgets.QVBoxLayout()
+        slider_col.setSpacing(1)
+        slider_col.setContentsMargins(0, 0, 0, 0)
+        slider_col.addWidget(self.overview)
+        slider_col.addWidget(self.slider)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.btn)
+        row.addLayout(slider_col, 1)
+        for w in (self.time_label, self.rate_box, self.mean_chk):
+            row.addWidget(w)
+        row2 = QtWidgets.QHBoxLayout()
+        row2.addWidget(self.hint, 1)
+        row2.addWidget(self.info)
+
+        self.right_w = SelectionHost()
+        right = QtWidgets.QVBoxLayout(self.right_w)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.addWidget(self.kinematics_panel, config.STRETCH_KINEMATICS)
+        right.addWidget(self.eeg_panel, config.STRETCH_EEG)
+        if self.ica_panel is not None:
+            right.addWidget(self.ica_panel, config.STRETCH_ICA)
+        right.addWidget(self.inv_panel, config.STRETCH_INV)
+        right.addWidget(self.tfr_panel, config.STRETCH_TFR)
+
+        top = QtWidgets.QHBoxLayout()
+        if self.video_panel is not None:
+            top.addWidget(self.video_panel, video_w)
+            top.addWidget(self.right_w, W - video_w)
+        else:
+            top.addWidget(self.right_w, 1)
+
+        # Rubber-band selection
+        self.overlay = SelectionOverlay(self.right_w, self.eeg_panel, self.t0)
+        sel_panels = [self.kinematics_panel, self.eeg_panel,
+                      self.inv_panel, self.tfr_panel]
+        if self.ica_panel is not None:
+            sel_panels.append(self.ica_panel)
+        self.selector = SelectionController(
+            tuple(sel_panels),
+            self.eeg_panel, self.overlay, self.clock, self.t0, eeg.duration, parent=self)
+        self.selector.selectionMade.connect(self._on_selection)
+        self.clock.timeChanged.connect(
+            lambda _: self.overlay.set_selection(None) if self.overlay.sel is not None else None)
+        self.clock.playingChanged.connect(
+            lambda _: self.overlay.set_selection(None) if self.overlay.sel is not None else None)
+        self.inv_model.dirtyChanged.connect(self._update_title)
+        self._block = block
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addLayout(top, 1)
+        lay.addLayout(row)
+        lay.addLayout(row2)
+
+        self.btn.clicked.connect(self.clock.toggle)
+        self.slider.valueChanged.connect(self._on_slider)
+        self.rate_box.currentIndexChanged.connect(
+            lambda: self.clock.set_rate(self.rate_box.currentData()))
+        self.mean_chk.toggled.connect(self.eeg_panel.set_remove_mean)
+        if self.ica_panel is not None:
+            self.mean_chk.toggled.connect(self.ica_panel.set_remove_mean)
+        self.clock.timeChanged.connect(self._on_time)
+        self.clock.playingChanged.connect(
+            lambda p: self.btn.setText("⏸ Pause" if p else "▶ Play"))
+        self.eeg_panel.gainChanged.connect(self._refresh_info)
+        self.kinematics_panel.gainChanged.connect(self._refresh_info)
+        self._kinematics_lin = kinematics
+        self._kinematics_alt = None
+        self._kinematics_alt_on = False
+        self._show_peaks()
+        self.kinematics_panel.axisLabelDoubleClicked.connect(self._toggle_kinematics)
+        self.eeg_panel.channelDoubleClicked.connect(self.tfr_panel.set_channel)
+        self.kinematics_panel.rightClicked.connect(lambda gp: self._bad_menu("kinematics", gp))
+        self.eeg_panel.rightClicked.connect(lambda gp: self._bad_menu("eeg", gp))
+        if self.ica_panel is not None:
+            self.ica_panel.rightClicked.connect(lambda gp: self._bad_menu("eeg", gp))
+        if self.ica_panel is not None:
+            self.ica_panel.channelDoubleClicked.connect(self._ica_tfr)
+            self.ica_panel.channelAltClicked.connect(self._show_ic)
+            self.ica_panel.axisLabelClicked.connect(self._show_topomap)
+
+        self._on_time(0.0)
+        self._refresh_info()
+        self.setMinimumSize(640, 480)
+
+    def _toggle_kinematics(self):
+        if self._kinematics_alt is None:
+            p = config.kinematics_alt_path(self._block)
+            if not p.exists():
+                QtWidgets.QMessageBox.warning(self, "File not found", str(p))
+                self.setFocus()
+                return
+            self._kinematics_alt = load_kinematics_csv(p)
+        self._kinematics_alt_on = not self._kinematics_alt_on
+        if self._kinematics_alt_on:
+            m, upp, lab = self._kinematics_alt, config.KINEMATICS_ALT_PER_SPACING, config.KINEMATICS_ALT_LABEL
+        else:
+            m, upp, lab = self._kinematics_lin, config.KINEMATICS_PER_SPACING, "Global velocity (cm/s)"
+        self.kinematics_panel.set_data(
+            m.data, m.names, m.fs, self.t0 + m.t_start,
+            colors=load_colors(config.JOINT_CMAP_PATH),
+            unit_per_spacing=upp, ylabel=lab)
+        self._show_peaks()
+        self.setFocus()
+
+    def _show_peaks(self):
+        frame = "local" if self._kinematics_alt_on else "global"
+        times, joints = load_peak_times(config.peak_path(self._block, frame))
+        n = self.kinematics_panel.set_peaks(times + self.t0, joints,
+                                            colors=load_colors(config.JOINT_CMAP_PATH))
+        print(f"[peak] {frame}: matched {n}/{len(times)}")
+
+    def _inv_color_at(self, t):
+        for s, e, l, _ in self.inv_model.segs:
+            if s <= t < e:
+                return self.inv_panel.color_of(l)
+        return None
+
+    def _ica_tfr(self, disp_name):
+        self.tfr_panel.set_channel(self._ica_name_map.get(disp_name, disp_name))
+
+    def _show_image(self, path, title):
+        if not path.exists():
+            QtWidgets.QMessageBox.warning(self, "Image not found", str(path))
+            return
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(path)))
+
+    def _show_ic(self, disp_name):
+        i = list(self._ica_name_map).index(disp_name)
+        self._show_image(config.ica_img_dir(self._block) / f"IC{i:03d}.png", disp_name)
+
+    def _show_topomap(self):
+        self._show_image(config.ica_img_dir(self._block) / config.ICA_TOPOMAP_NAME, "ICA topomap")
+
+    def _goto(self):
+        t = self.clock.time
+        dlg = GotoDialog(t - self.t0, (t - self.v0) / self.video_slope, self)
+        if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            if dlg.kind == "sample":
+                self.clock.seek(self.t0 + dlg.value)
+            else:
+                self.clock.seek(self.v0 + self.video_slope * dlg.value)
+        self.setFocus()
+
+    def _update_title(self, dirty=None):
+        d = self.inv_model.dirty if dirty is None else dirty
+        self.setWindowTitle(
+            f"EEG Browser - block {self._block}" + (" *" if d else ""))
+
+    def _on_selection(self, a, b, gp):
+        # Defer the menu to the event loop to avoid blocking inside eventFilter
+        QtCore.QTimer.singleShot(0, lambda: self._show_assign_menu(a, b, gp))
+
+    def _show_assign_menu(self, a, b, gp):
+        m = QtWidgets.QMenu(self)
+        title = m.addAction(
+            f"{a - self.t0:.2f} – {b - self.t0:.2f} s ({b - a:.2f} s) set as:")
+        title.setEnabled(False)
+        m.addSeparator()
+        for name in config.INVOLVEMENT_ORDER:
+            pm = QtGui.QPixmap(12, 12)
+            pm.fill(QtGui.QColor(*self.inv_panel.color_of(name)))
+            act = m.addAction(QtGui.QIcon(pm), name)
+            act.triggered.connect(
+                lambda _=False, n=name: self.inv_model.assign(a, b, n))
+        pm = QtGui.QPixmap(12, 12)
+        pm.fill(QtGui.QColor(255, 255, 255))
+        act = m.addAction(QtGui.QIcon(pm), CLEAR_LABEL)
+        act.triggered.connect(
+            lambda _=False: self.inv_model.assign(a, b, CLEAR_LABEL))
+        m.addSeparator()
+        for text, kind in (("Mark EEG bad span", "eeg"), ("Mark kinematics bad span", "kinematics")):
+            m.addAction(text).triggered.connect(
+                lambda _=False, k=kind: self._mark_bad(k, a, b))
+        m.addAction("Clear manual bad-span marks").triggered.connect(
+            lambda _=False: [self._mark_bad(k, a, b, False) for k in self.user_bad])
+        m.addSeparator()
+        m.addAction("Cancel")
+        m.exec(gp)
+        self.overlay.set_selection(None)
+
+    def _mark_bad(self, kind, a, b, add=True):
+        out = []
+        for s, e in self.user_bad[kind]:
+            if e <= a or s >= b:
+                out.append((s, e))
+            else:
+                if s < a:
+                    out.append((s, a))
+                if e > b:
+                    out.append((b, e))
+        if add:
+            out.append((a, b))
+        out.sort()
+        self._set_bad(kind, out)
+
+    def _set_bad(self, kind, spans):
+        merged = []
+        for s, e in sorted(spans):
+            if merged and s <= merged[-1][1] + 1e-6:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            else:
+                merged.append((s, e))
+        self.user_bad[kind] = merged
+        panels = [self.kinematics_panel] if kind == "kinematics" else [self.eeg_panel, self.ica_panel]
+        for p in panels:
+            if p is not None:
+                p.set_user_shade(merged)
+
+    def _bad_menu(self, kind, gp):
+        m = QtWidgets.QMenu(self)
+        name = "EEG" if kind == "eeg" else "kinematics"
+        if kind == "kinematics":
+            m.addAction("Import kinematics bad spans (csv / xlsx) …").triggered.connect(
+                self._import_kinematics_bad)
+        m.addAction(f"Export {name} manual bad spans (csv) …").triggered.connect(
+            lambda: self._export_bad(kind))
+        m.exec(gp)
+        self.setFocus()
+
+    def _import_kinematics_bad(self):
+        start_dir = str(config.involvement_path(self._block).parent)
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Import kinematics bad spans", start_dir, "Table (*.csv *.xlsx);;CSV (*.csv);;Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            spans = read_kinematics_bad_spans(path)
+        except Exception as ex:
+            QtWidgets.QMessageBox.critical(self, "Import failed", str(ex))
+            return
+        spans = [(max(a + self.t0, 0.0), min(b + self.t0, self.clock.duration))
+                 for a, b in spans]
+        spans = [(a, b) for a, b in spans if b > a]
+        if not spans:
+            QtWidgets.QMessageBox.warning(self, "Import failed", "No valid bad spans within the data time range")
+            return
+        n = len(spans)
+        if self.user_bad["kinematics"]:
+            Box = QtWidgets.QMessageBox
+            box = Box(Box.Icon.Question, "Existing manual kinematics bad spans", "How should the imported spans be handled?", parent=self)
+            b_merge = box.addButton("Merge", Box.ButtonRole.AcceptRole)
+            b_replace = box.addButton("Replace", Box.ButtonRole.DestructiveRole)
+            box.addButton("Cancel", Box.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is b_merge:
+                spans += self.user_bad["kinematics"]
+            elif box.clickedButton() is not b_replace:
+                return
+        self._set_bad("kinematics", spans)
+        QtWidgets.QMessageBox.information(self, "Import complete", f"Imported {n} bad spans:\n{path}")
+
+    def _export_bad(self, kind):
+        default = str(config.involvement_path(self._block).parent
+                      / f"bad_{kind}_{self._block}_manual.csv")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export bad spans", default, "CSV (*.csv)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        rows = [{"Onset": round(s - self.t0, 6), "Duration": round(e - s, 6),
+                 "Annotation": "bad_manual"} for s, e in self.user_bad[kind]]
+        try:
+            pd.DataFrame(rows, columns=["Onset", "Duration", "Annotation"]).to_csv(
+                path, index=False, encoding="utf-8-sig")
+        except Exception as ex:
+            QtWidgets.QMessageBox.critical(self, "Export failed", str(ex))
+            return
+        QtWidgets.QMessageBox.information(self, "Export complete", f"Saved to:\n{path}")
+
+    def place_normal(self):
+        """Call before show(): set the "normal (non-maximized)" size and position centered in the available screen area."""
+        screen = self.screen() or QtGui.QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        W, H, _ = self._plan_geometry()
+        self.resize(W, H)
+        x = geo.left() + (geo.width() - W) // 2
+        y = geo.top() + max((geo.height() - H) // 2 - 20, 0)   # leave room for the title bar
+        self.move(x, y)
+
+    def changeEvent(self, e):
+        # When restoring from maximized/minimized to normal, re-fit using the real frame size
+        if e.type() == QtCore.QEvent.Type.WindowStateChange:
+            old = e.oldState()
+            if (old & QtCore.Qt.WindowState.WindowMaximized or
+                    old & QtCore.Qt.WindowState.WindowMinimized) \
+                    and self.windowState() == QtCore.Qt.WindowState.WindowNoState:
+                QtCore.QTimer.singleShot(0, self.fit_to_screen)
+        super().changeEvent(e)
+
+    def fit_to_screen(self):
+        if self.isMaximized() or self.isFullScreen():
+            return
+        screen = self.screen() or QtGui.QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        fg, g = self.frameGeometry(), self.geometry()
+        frame_w, frame_h = fg.width() - g.width(), fg.height() - g.height()
+
+        # Keep the total frame size within the available area, with a small margin
+        w = min(fg.width(), geo.width())
+        h = min(fg.height(), geo.height())
+        self.resize(w - frame_w, h - frame_h)
+
+        fg = self.frameGeometry()
+        x = min(max(geo.center().x() - fg.width() // 2, geo.left()),
+                geo.right() - fg.width() + 1)
+        y = min(max(geo.center().y() - fg.height() // 2, geo.top()),
+                geo.bottom() - fg.height() + 1)
+        self.move(x, y)
+
+    def _plan_geometry(self):
+        """Return (W, H, video_w): W/H are the target client sizes (already minus the window frame);
+        video_w is the video column width in pixels (also used as the stretch factor)."""
+        screen = self.screen() or QtGui.QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+
+        # Window frame (title bar + borders) thickness; frameGeometry is unreliable before show(),
+        # so use a conservative estimate
+        frame_w, frame_h = 16, 48
+        fg, g = self.frameGeometry(), self.geometry()
+        if fg.height() > g.height():                 # use the real values once available
+            frame_w, frame_h = fg.width() - g.width(), fg.height() - g.height()
+
+        W = int(geo.width() * config.WINDOW_SCREEN_FRAC[0]) - frame_w
+        H = int(geo.height() * config.WINDOW_SCREEN_FRAC[1]) - frame_h
+        W, H = max(W, 640), max(H, 480)
+
+        video_w = 0
+        if self.video_panel is not None:
+            avail_h = H - 110                            # subtract the bottom control bar
+            ideal = self.video_panel.aspect * avail_h
+            video_w = int(min(max(ideal, config.VIDEO_MIN_FRAC * W),
+                              config.VIDEO_MAX_FRAC * W))
+        return W, H, video_w
+
+    def _on_slider(self, v):
+        if not self._updating:
+            self.clock.seek(v / 10.0)
+
+    def _on_time(self, t):
+        self._updating = True
+        self.slider.setValue(int(t * 10))
+        self._updating = False
+        self.time_label.setText(
+            f"Time {t - self.t0:8.2f} s   |   EEG {t:8.2f} / {self.clock.duration:.2f} s")
+
+    def _refresh_info(self, *_):
+        self.info.setText(
+            f"Scale  EEG {self.eeg_panel.unit_per_spacing:.0f} µV/row   "
+            f"kinematics {self.kinematics_panel.unit_per_spacing:.3g} cm·s^(-1)/row   "
+            f"motion t0 {self.t0:.3f} s ({self.t0_src})")
+
+    def _jump_segment(self, direction):
+        """Jump to the start of the next (direction>0) or previous (direction<0) segment."""
+        starts = sorted(s[0] for s in self.inv_model.segs)
+        t, eps = self.clock.time, 1e-3
+        if direction > 0:
+            cand = [s for s in starts if s > t + eps]
+            target = cand[0] if cand else None
+        else:
+            cand = [s for s in starts if s < t - eps]
+            target = cand[-1] if cand else None
+        if target is not None:
+            self.clock.seek(target)
+
+    def _change_play_rate(self, delta):
+        i = self.rate_box.currentIndex() + delta
+        i = min(max(i, 0), self.rate_box.count() - 1)
+        self.rate_box.setCurrentIndex(i)      # triggers clock.set_rate
+
+    def keyPressEvent(self, e):
+        K = QtCore.Qt.Key
+        M = QtCore.Qt.KeyboardModifier
+        shift = (e.modifiers() & M.ShiftModifier) == M.ShiftModifier
+        ctrl = (e.modifiers() & M.ControlModifier) == M.ControlModifier
+        k = e.key()
+        if k == K.Key_Space:
+            self.clock.toggle()
+        elif ctrl and k == K.Key_Z:
+            self.inv_model.undo()
+        elif k in (K.Key_Left, K.Key_Right):
+            sign = -1 if k == K.Key_Left else 1
+            if ctrl:
+                self.clock.step(sign / self.frame_fps)      # ±1 frame
+            elif shift:
+                self._jump_segment(sign)                    # previous / next segment start
+            else:
+                self.clock.step(sign * 1.0)                 # ±1 s
+        elif k == K.Key_PageUp:
+            self.clock.step(-10.0)
+        elif k == K.Key_PageDown:
+            self.clock.step(10.0)
+        elif k in (K.Key_Plus, K.Key_Minus):
+            more = (k == K.Key_Plus)                        # + zoom in, - zoom out
+            self.kinematics_panel.change_gain(more)
+            self.eeg_panel.change_gain(more)
+            if self.ica_panel is not None:
+                self.ica_panel.change_gain(more)
+        elif k == K.Key_Asterisk:
+            self._change_play_rate(+1)
+        elif k == K.Key_Slash:
+            self._change_play_rate(-1)
+        elif k == K.Key_Home:
+            self.clock.seek(0)
+        elif k == K.Key_End:
+            self.clock.seek(self.clock.duration)
+        elif k == K.Key_G:
+            self._goto()
+        elif k == K.Key_H:
+            HelpDialog(self).exec()
+            self.setFocus()
+        elif k in (K.Key_Plus, K.Key_Equal, K.Key_Minus):
+            more = (k in (K.Key_Plus, K.Key_Equal))
+        else:
+            super().keyPressEvent(e)
+
+    def closeEvent(self, e):
+        if self.inv_model.dirty:
+            r = QtWidgets.QMessageBox.question(
+                self, "Unsaved changes", "Involvement has unsaved changes. Exit anyway?")
+            if r != QtWidgets.QMessageBox.StandardButton.Yes:
+                e.ignore()
+                return
+        if self.video_panel is not None:
+            self.video_panel.release()
+        super().closeEvent(e)
+
+
+def load_with_dialog(path, **kw):
+    dlg = QtWidgets.QProgressDialog("Loading…", "Cancel", 0, 100)
+    dlg.setCancelButton(None)
+    dlg.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+    dlg.setMinimumDuration(0)
+    dlg.setValue(0)
+
+    def cb(frac, msg):
+        dlg.setLabelText(msg)
+        dlg.setValue(int(frac * 100))
+        QtWidgets.QApplication.processEvents()
+
+    eeg = load_eeg(path, progress=cb, **kw)
+    dlg.close()
+    return eeg
+
+
+def main():
+    pg.setConfigOptions(antialias=True, background="w", foreground="k",
+                        useOpenGL=config.USE_OPENGL)
+    app = pg.mkQApp("EEG Browser")
+
+    block = sys.argv[1] if len(sys.argv) > 1 else None
+    if block is None:
+        block, ok = QtWidgets.QInputDialog.getItem(
+            None, "Select block", "Block:", config.BLOCKS, 0, False)
+        if not ok:
+            return
+
+    eeg_path, kinematics_path = config.eeg_path(block), config.kinematics_path(block)
+    missing = [str(p) for p in (eeg_path, kinematics_path) if not p.exists()]
+    if missing:
+        QtWidgets.QMessageBox.critical(None, "File not found", "\n".join(missing))
+        return
+
+    eeg = load_with_dialog(eeg_path)
+    eeg = apply_channel_order(eeg, config.CHANNEL_ORDER_PATH)
+    kinematics = load_kinematics_csv(kinematics_path)
+    ica = None
+    ica_p = config.ica_path(block)
+    if ica_p.exists():
+        ica = load_with_dialog(ica_p, ch_prefix=config.ICA_PREFIX)
+    else:
+        print(f"[ICA] not found: {ica_p}")
+
+    # Diagnostics (console)
+    print(
+        f"[EEG] {eeg.data.shape[0]} channels, {eeg.duration:.2f} s, sample_start = {eeg.sample_start}")
+    print(f"[EEG] annotations (first 10): {(eeg.annotations or [])[:10]}")
+    print(f"[kinematics] {kinematics.data.shape[0]} joints, {kinematics.fs:g} Hz, {kinematics.duration:.2f} s, "
+          f"start {kinematics.t_start:g} s")
+
+    win = MainWindow(eeg, kinematics, block, ica=ica)
+    win.place_normal()                       # set the "restored" size and position first
+    if config.START_MAXIMIZED:
+        win.showMaximized()
+    else:
+        win.show()
+        QtCore.QTimer.singleShot(0, win.fit_to_screen)
+    win.setFocus()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
