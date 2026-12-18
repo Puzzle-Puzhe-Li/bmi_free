@@ -4,26 +4,12 @@ Shows a WINDOW_SEC-second window with the playhead fixed in the center; data scr
 with the master clock. Data time = master clock time - t_offset (i.e. the data's time
 zero maps to that second of the master clock).
 """
-import json
-
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from . import config
 
-
-def load_colors(path):
-    """Read {name: {"0": r, "1": g, "2": b}} (0~1) -> {name: (R, G, B)} (0~255)."""
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    out = {}
-    for name, c in raw.items():
-        out[name] = tuple(int(round(255 * min(max(float(c[k]), 0.0), 1.0))) for k in ("0", "1", "2"))
-    return out
 
 class ClickableAxis(pg.AxisItem):
     """Left channel-name axis: double-clicking a row invokes a callback with that row's name."""

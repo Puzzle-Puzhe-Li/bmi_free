@@ -8,7 +8,7 @@ def compute_ica_colors(fif_path, ica_names, ch_colors,
     """
     fif_path  : path to the ICA .fif file
     ica_names : ICA channel names in the bdf (in order; the i-th matches the i-th component)
-    ch_colors : {channel: (R,G,B) 0~255}, i.e. load_colors(CHANNEL_CMAP_PATH)
+    ch_colors : {channel: (R,G,B) 0~255}, i.e. config.CHANNEL_COLORS
     Returns (colors, labels):
       colors {original component name: (R,G,B)}, labels {original component name: display name}
     """

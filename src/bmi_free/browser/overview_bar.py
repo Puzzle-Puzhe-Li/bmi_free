@@ -2,7 +2,6 @@
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from . import config
-from .signal_panel import load_colors
 
 
 class OverviewBar(QtWidgets.QWidget):
@@ -12,8 +11,7 @@ class OverviewBar(QtWidgets.QWidget):
         self.margin = side_margin            # align with the slider groove (half the thumb width)
         self.setFixedHeight(height)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        raw = load_colors(config.INVOLVEMENT_CMAP_PATH)
-        self.colors = {k.lower(): v for k, v in raw.items()}
+        self.colors = {k.lower(): v for k, v in config.INVOLVEMENT_COLORS.items()}
         model.changed.connect(self.update)
         clock.timeChanged.connect(lambda _: self.update())
 

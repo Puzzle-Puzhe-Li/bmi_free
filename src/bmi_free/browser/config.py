@@ -1,4 +1,5 @@
 """Global configuration. Tune parameters only in this file."""
+import json
 from pathlib import Path
 
 import numpy as np
@@ -120,9 +121,25 @@ DEFAULT_TFR_CHANNEL = "L12"
 # ---- Colors ----
 LINE_COLOR = (30, 30, 30)          # default line color when no color is found
 _ROOT = Path(__file__).resolve().parent
-CHANNEL_CMAP_PATH = _ROOT / "channel_cmap.json"   # EEG channel color table
 CHANNEL_ORDER_PATH = _ROOT / "channel_order.txt"
-JOINT_CMAP_PATH = _ROOT / "joint_cmap.json"       # joint color table
-INVOLVEMENT_CMAP_PATH = _ROOT / "involvement_cmap.json"
+PALETTE_PATH = get_path("config") / "palette.json"   # shared color palette (data/config/palette.json)
+
+
+def _palette_colors(section):
+    """Return {name: (R, G, B)} (0~255) for one section of the shared palette."""
+    try:
+        with open(PALETTE_PATH, encoding="utf-8") as f:
+            palette = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for name, c in palette.get(section, {}).items():
+        out[name] = tuple(int(round(255 * min(max(float(v), 0.0), 1.0))) for v in c[:3])
+    return out
+
+
+CHANNEL_COLORS = _palette_colors("channel")         # EEG channel color table
+JOINT_COLORS = _palette_colors("joint")             # joint color table
+INVOLVEMENT_COLORS = _palette_colors("involvement")  # involvement category color table
 
 USE_OPENGL = False                 # try True if curve rendering is sluggish

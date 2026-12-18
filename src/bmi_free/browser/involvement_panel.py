@@ -7,7 +7,6 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from . import config
-from .signal_panel import load_colors
 
 
 class InvolvementPanel(QtWidgets.QWidget):
@@ -20,8 +19,7 @@ class InvolvementPanel(QtWidgets.QWidget):
         self.half = config.WINDOW_SEC / 2.0
         self.bars = None
 
-        raw = load_colors(config.INVOLVEMENT_CMAP_PATH)
-        self.colors = {k.lower(): v for k, v in raw.items()}
+        self.colors = {k.lower(): v for k, v in config.INVOLVEMENT_COLORS.items()}
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)

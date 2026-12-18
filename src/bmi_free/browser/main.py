@@ -9,7 +9,7 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 from . import config
 from .clock import Clock
 from .eeg_loader import apply_channel_order, load_eeg
-from .signal_panel import SignalPanel, load_colors
+from .signal_panel import SignalPanel
 from .video_panel import VideoPanel
 from .tfr_panel import TFRPanel
 from .involvement_panel import InvolvementPanel
@@ -181,7 +181,7 @@ class MainWindow(QtWidgets.QWidget):
 
         self.kinematics_panel = SignalPanel(
             kinematics.data, kinematics.names, kinematics.fs, self.clock,
-            colors=load_colors(config.JOINT_CMAP_PATH),
+            colors=config.JOINT_COLORS,
             t_offset=self.t0 + kinematics.t_start,
             unit_per_spacing=config.KINEMATICS_PER_SPACING, remove_mean=False,
             zero_baseline=True, show_time_axis=False, axis_zero=self.t0,
@@ -189,7 +189,7 @@ class MainWindow(QtWidgets.QWidget):
 
         self.eeg_panel = SignalPanel(
             eeg.data, eeg.names, eeg.fs, self.clock,
-            colors=load_colors(config.CHANNEL_CMAP_PATH),
+            colors=config.CHANNEL_COLORS,
             t_offset=0.0,
             unit_per_spacing=config.UV_PER_SPACING, remove_mean=config.REMOVE_WINDOW_MEAN,
             zero_baseline=False, show_time_axis=False, axis_zero=self.t0,
@@ -213,7 +213,7 @@ class MainWindow(QtWidgets.QWidget):
             if fp.exists():
                 try:
                     ica_colors, ica_labels = compute_ica_colors(
-                        fp, ica.names, load_colors(config.CHANNEL_CMAP_PATH))
+                        fp, ica.names, config.CHANNEL_COLORS)
                 except Exception as ex:
                     print(f"[ICA] failed to read weights; leaving uncolored: {ex}")
             else:
@@ -384,7 +384,7 @@ class MainWindow(QtWidgets.QWidget):
             m, upp, lab = self._kinematics_lin, config.KINEMATICS_PER_SPACING, "Global velocity (cm/s)"
         self.kinematics_panel.set_data(
             m.data, m.names, m.fs, self.t0 + m.t_start,
-            colors=load_colors(config.JOINT_CMAP_PATH),
+            colors=config.JOINT_COLORS,
             unit_per_spacing=upp, ylabel=lab)
         self._show_peaks()
         self.setFocus()
@@ -393,7 +393,7 @@ class MainWindow(QtWidgets.QWidget):
         frame = "local" if self._kinematics_alt_on else "global"
         times, joints = load_peak_times(config.peak_path(self._block, frame))
         n = self.kinematics_panel.set_peaks(times + self.t0, joints,
-                                            colors=load_colors(config.JOINT_CMAP_PATH))
+                                            colors=config.JOINT_COLORS)
         print(f"[peak] {frame}: matched {n}/{len(times)}")
 
     def _inv_color_at(self, t):
