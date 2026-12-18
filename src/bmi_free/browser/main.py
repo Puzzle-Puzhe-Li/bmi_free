@@ -7,6 +7,7 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from . import config
+from bmi_free.io import get_path
 from .clock import Clock
 from .eeg_loader import apply_channel_order, load_eeg
 from .signal_panel import SignalPanel
@@ -137,6 +138,8 @@ class MainWindow(QtWidgets.QWidget):
             self.t0, self.t0_src = eeg.sample_start, "BDF annotation"
         else:
             self.t0, self.t0_src = config.EEG_OFFSET, "default offset"
+        # sample_start that on-disk derived data (kinematics/peaks/bad spans) is relative to
+        self._data_t0 = self.t0
 
         # Position of video time zero on the EEG timeline
         self.video_slope, self.video_intercept = (load_video_sync(config.sync_model_path(block))
@@ -153,6 +156,8 @@ class MainWindow(QtWidgets.QWidget):
         vbase = eeg.video_start if eeg.video_start is not None else self.t0
         blink_rel = load_blink_times(config.blink_path(block))
         self.blink_times = blink_rel + vbase
+        self._blink_rel = blink_rel
+        self._blink_uses_t0 = eeg.video_start is None
         print(f"[blink] {len(blink_rel)} events, base {vbase:.3f} s")
 
         self.clock = Clock(eeg.duration, fps=config.FPS, parent=self)
@@ -333,7 +338,14 @@ class MainWindow(QtWidgets.QWidget):
         self.inv_model.dirtyChanged.connect(self._update_title)
         self._block = block
 
+        self.menu_bar = QtWidgets.QMenuBar()
+        self.menu_bar.setFocusPolicy(NF)
+        menu_select = self.menu_bar.addMenu("选择")
+        self.sample_start_act = menu_select.addAction("选择 sample start")
+        self.sample_start_act.triggered.connect(self._pick_sample_start)
+
         lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(self.menu_bar)
         lay.addLayout(top, 1)
         lay.addLayout(row)
         lay.addLayout(row2)
@@ -364,10 +376,89 @@ class MainWindow(QtWidgets.QWidget):
             self.ica_panel.channelDoubleClicked.connect(self._ica_tfr)
             self.ica_panel.channelAltClicked.connect(self._show_ic)
             self.ica_panel.axisLabelClicked.connect(self._show_topomap)
-
         self._on_time(0.0)
         self._refresh_info()
         self.setMinimumSize(640, 480)
+
+    def _signal_panels(self):
+        ps = [self.kinematics_panel, self.eeg_panel]
+        if self.ica_panel is not None:
+            ps.append(self.ica_panel)
+        return ps
+
+    def _pick_sample_start(self):
+        t = float(self.clock.time)
+        t = min(max(t, 0.0), self.clock.duration)
+        r = QtWidgets.QMessageBox.question(
+            self, 'Set sample start',
+            f"是否把 EEG 时间 {t:.2f} s 作为 sample_start？\n"
+            f"（相对当前 sample_start 偏移 {t - self.t0:+.2f} s）",
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.Yes)
+        if r != QtWidgets.QMessageBox.StandardButton.Yes:
+            self.setFocus()
+            return
+        try:
+            self._write_sample_start(t)
+        except Exception as ex:
+            QtWidgets.QMessageBox.critical(self, "写入失败", str(ex))
+            self.setFocus()
+            return
+        self._apply_sample_start(t)
+
+    def _write_sample_start(self, t):
+        """Persist the picked sample_start (EEG time, seconds) into data_info.csv."""
+        p = get_path("config") / "data_info.csv"
+        df = pd.read_csv(p, index_col=0, dtype={"monkey_id": str, "start_time": str})
+        if self._block not in df.index:
+            raise KeyError(f"block {self._block} not found in data_info.csv")
+        df.loc[self._block, "sample_start"] = round(float(t), 6)
+        df.to_csv(p, encoding="utf-8-sig")
+
+    def _apply_sample_start(self, t):
+        """Re-zero the whole browser to the new sample_start `t` (EEG time in seconds)."""
+        self.t0 = float(t)
+        self.t0_src = "manual pick"
+
+        # Signal panels: data and overlays stay at their fixed EEG-absolute positions.
+        for p in self._signal_panels():
+            p.set_axis_zero(self.t0)
+
+        # Involvement panel and model
+        self.inv_panel.axis_zero = self.t0
+        self.inv_panel._rebuild()
+        self.inv_panel.update_view(self.clock.time)
+        self.inv_model.t0 = self.t0
+
+        # TFR panel
+        self.tfr_panel.axis_zero = self.t0
+        self.tfr_panel.time_axis.offset = (
+            self.t0 - self.tfr_panel.video_t0) if self.tfr_panel.video_mode else None
+        self.tfr_panel.update_view(self.clock.time)
+
+        # Selection overlay / controller
+        self.overlay.set_selection(None)
+        self.overlay.axis_zero = self.t0
+        self.selector.axis_zero = self.t0
+
+        # Video: in fallback mode the video time zero follows sample_start
+        if self.v0_src == "sample_start fallback":
+            self.v0 = self.t0 + config.VIDEO_OFFSET + self.video_intercept
+            if self.video_panel is not None:
+                self.video_panel.t_offset = self.v0
+            if self.tfr_panel.video_t0 is not None:
+                self.tfr_panel.video_t0 = self.v0
+                self.tfr_panel.time_axis.offset = (
+                    self.t0 - self.v0) if self.tfr_panel.video_mode else None
+
+        # Blink marks: in fallback mode they are relative to sample_start
+        if self._blink_uses_t0:
+            self.blink_times = self._blink_rel + self.t0
+            self.eeg_panel.set_marks(self.blink_times)
+
+        self._refresh_info()
+        self._on_time(self.clock.time)
+        self.setFocus()
 
     def _toggle_kinematics(self):
         if self._kinematics_alt is None:
@@ -383,7 +474,7 @@ class MainWindow(QtWidgets.QWidget):
         else:
             m, upp, lab = self._kinematics_lin, config.KINEMATICS_PER_SPACING, "Global velocity (cm/s)"
         self.kinematics_panel.set_data(
-            m.data, m.names, m.fs, self.t0 + m.t_start,
+            m.data, m.names, m.fs, self._data_t0 + m.t_start,
             colors=config.JOINT_COLORS,
             unit_per_spacing=upp, ylabel=lab)
         self._show_peaks()
@@ -392,7 +483,7 @@ class MainWindow(QtWidgets.QWidget):
     def _show_peaks(self):
         frame = "local" if self._kinematics_alt_on else "global"
         times, joints = load_peak_times(config.peak_path(self._block, frame))
-        n = self.kinematics_panel.set_peaks(times + self.t0, joints,
+        n = self.kinematics_panel.set_peaks(times + self._data_t0, joints,
                                             colors=config.JOINT_COLORS)
         print(f"[peak] {frame}: matched {n}/{len(times)}")
 
@@ -515,7 +606,7 @@ class MainWindow(QtWidgets.QWidget):
         except Exception as ex:
             QtWidgets.QMessageBox.critical(self, "Import failed", str(ex))
             return
-        spans = [(max(a + self.t0, 0.0), min(b + self.t0, self.clock.duration))
+        spans = [(max(a + self._data_t0, 0.0), min(b + self._data_t0, self.clock.duration))
                  for a, b in spans]
         spans = [(a, b) for a, b in spans if b > a]
         if not spans:
@@ -631,10 +722,10 @@ class MainWindow(QtWidgets.QWidget):
             f"Time {t - self.t0:8.2f} s   |   EEG {t:8.2f} / {self.clock.duration:.2f} s")
 
     def _refresh_info(self, *_):
-        self.info.setText(
-            f"Scale  EEG {self.eeg_panel.unit_per_spacing:.0f} µV/row   "
-            f"kinematics {self.kinematics_panel.unit_per_spacing:.3g} cm·s^(-1)/row   "
-            f"motion t0 {self.t0:.3f} s ({self.t0_src})")
+        txt = (f"Scale  EEG {self.eeg_panel.unit_per_spacing:.0f} µV/row   "
+               f"kinematics {self.kinematics_panel.unit_per_spacing:.3g} cm·s^(-1)/row   "
+               f"motion t0 {self.t0:.3f} s ({self.t0_src})")
+        self.info.setText(txt)
 
     def _jump_segment(self, direction):
         """Jump to the start of the next (direction>0) or previous (direction<0) segment."""

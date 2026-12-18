@@ -33,6 +33,7 @@ WINDOW_SEC = 10.0                  # window length (s); the playhead stays cente
 SAMPLE_START_KEY = "sample_start"  # BDF annotation marking the motion-data time zero
 VIDEO_START_KEY = "video_start"    # BDF annotation marking the video time zero
 EEG_OFFSET = 5.0                   # default offset (s) when the sample_start annotation is missing
+SAMPLE_DURATION = 30 * 60          # sample window length (s) = 30 minutes
 FPS = 30
 PLAYBACK_RATES = [0.25, 0.5, 1, 2, 4, 8, 16, 32]
 

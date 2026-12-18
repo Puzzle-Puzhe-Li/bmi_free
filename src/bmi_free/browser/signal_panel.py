@@ -63,7 +63,7 @@ class SignalPanel(QtWidgets.QWidget):
     channelAltClicked = QtCore.Signal(str)
     axisLabelClicked = QtCore.Signal()  
     axisLabelDoubleClicked = QtCore.Signal()   
-    rightClicked = QtCore.Signal(QtCore.QPoint)       
+    rightClicked = QtCore.Signal(QtCore.QPoint)
 
     def __init__(self, data, names, fs, clock, colors=None, t_offset=0.0,
                  unit_per_spacing=100.0, remove_mean=False, zero_baseline=False,
@@ -138,21 +138,16 @@ class SignalPanel(QtWidgets.QWidget):
 
         self.user_regions = []
         self.shade_item = None
-        if shade:
-            arr = np.asarray(shade, dtype=float) - self.axis_zero
-            self.shade_item = pg.BarGraphItem(x0=arr[:, 0], x1=arr[:, 1], y0=-2, y1=self.n_ch + 2,
-                                            brush=pg.mkBrush(*shade_color), pen=pg.mkPen(None))
-            self.shade_item.setZValue(-10)
-            pi.addItem(self.shade_item)
-        # event markers (e.g. blinks): short vertical ticks along the time axis; marks are EEG times (seconds)
-        if marks is not None and len(marks) > 0:
-            m = np.asarray(marks, dtype=float) - self.axis_zero
-            ylo = -0.6 if zero_baseline else -1.5          # matches the setYRange lower bound
-            xs = np.repeat(m, 2)
-            ys = np.tile([ylo, ylo + mark_height], len(m))
-            self.mark_item = pg.PlotCurveItem(xs, ys, connect="pairs",
-                                              pen=pg.mkPen(mark_color, width=2))
-            pi.addItem(self.mark_item)        
+        self.mark_item = None
+        self.shade_color = shade_color
+        self.mark_color = mark_color
+        self.mark_height = mark_height
+        self.shade_eeg = np.asarray(shade, dtype=float) if shade is not None and len(shade) else None
+        self.marks_eeg = np.asarray(marks, dtype=float) if marks is not None and len(marks) else None
+        self.user_shade_eeg = None
+        self.user_shade_color = (100, 100, 100, 120)
+        self._rebuild_shade()
+        self._rebuild_marks()
 
         self.playhead = pg.InfiniteLine(pos=0, angle=90, movable=False,
                                         pen=pg.mkPen("r", width=1.5))
@@ -242,25 +237,29 @@ class SignalPanel(QtWidgets.QWidget):
         self.peak_item.setData(x=x[ok], y=y[ok], brush=self._pk_brush[lo:hi][ok])
 
     def set_user_shade(self, spans, color=(100, 100, 100, 120)):
+        self.user_shade_color = color
+        self.user_shade_eeg = None if not spans else np.asarray(spans, dtype=float)
+        self._rebuild_user_shade()
+
+    def _rebuild_user_shade(self):
         pi = self.plot.getPlotItem()
         for r in self.user_regions:
             pi.removeItem(r)
         self.user_regions = []
-        if not spans:
+        if self.user_shade_eeg is None or len(self.user_shade_eeg) == 0:
             return
-        arr = np.asarray(spans, dtype=float) - self.axis_zero
+        arr = self.user_shade_eeg - self.axis_zero
         r = pg.BarGraphItem(x0=arr[:, 0], x1=arr[:, 1], y0=-2, y1=self.n_ch + 2,
-                            brush=pg.mkBrush(*color), pen=pg.mkPen(None))
+                            brush=pg.mkBrush(*self.user_shade_color), pen=pg.mkPen(None))
         r.setZValue(-9)
         pi.addItem(r)
         self.user_regions.append(r)
 
     def eventFilter(self, obj, ev):
-        if (obj is self.plot.viewport()
-                and ev.type() == QtCore.QEvent.Type.MouseButtonRelease
-                and ev.button() == QtCore.Qt.MouseButton.RightButton):
-            self.rightClicked.emit(ev.globalPosition().toPoint())
-            return True
+        if obj is self.plot.viewport() and ev.type() == QtCore.QEvent.Type.MouseButtonRelease:
+            if ev.button() == QtCore.Qt.MouseButton.RightButton:
+                self.rightClicked.emit(ev.globalPosition().toPoint())
+                return True
         return super().eventFilter(obj, ev)
 
     # ---- public interface ----
@@ -273,6 +272,47 @@ class SignalPanel(QtWidgets.QWidget):
     def set_remove_mean(self, on):
         self.remove_mean = bool(on)
         self.update_view(self.clock.time)
+
+    def set_axis_zero(self, zero):
+        """Re-zero the displayed time axis (sample start) and re-render all overlays."""
+        self.axis_zero = float(zero)
+        self._rebuild_shade()
+        self._rebuild_marks()
+        self._rebuild_user_shade()
+        self.update_view(self.clock.time)
+
+    def set_marks(self, marks):
+        """Replace the tick marks (EEG time in seconds) and re-render them."""
+        self.marks_eeg = np.asarray(marks, dtype=float) if marks is not None and len(marks) else None
+        self._rebuild_marks()
+
+    def _rebuild_shade(self):
+        pi = self.plot.getPlotItem()
+        if self.shade_item is not None:
+            pi.removeItem(self.shade_item)
+            self.shade_item = None
+        if self.shade_eeg is None or len(self.shade_eeg) == 0:
+            return
+        arr = self.shade_eeg - self.axis_zero
+        self.shade_item = pg.BarGraphItem(x0=arr[:, 0], x1=arr[:, 1], y0=-2, y1=self.n_ch + 2,
+                                          brush=pg.mkBrush(*self.shade_color), pen=pg.mkPen(None))
+        self.shade_item.setZValue(-10)
+        pi.addItem(self.shade_item)
+
+    def _rebuild_marks(self):
+        pi = self.plot.getPlotItem()
+        if self.mark_item is not None:
+            pi.removeItem(self.mark_item)
+            self.mark_item = None
+        if self.marks_eeg is None or len(self.marks_eeg) == 0:
+            return
+        m = self.marks_eeg - self.axis_zero
+        ylo = -0.6 if self.zero_baseline else -1.5
+        xs = np.repeat(m, 2)
+        ys = np.tile([ylo, ylo + self.mark_height], len(m))
+        self.mark_item = pg.PlotCurveItem(xs, ys, connect="pairs",
+                                          pen=pg.mkPen(self.mark_color, width=2))
+        pi.addItem(self.mark_item)
 
     # ---- rendering ----
     def update_view(self, t):
