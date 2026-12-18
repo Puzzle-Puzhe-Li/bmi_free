@@ -14,7 +14,7 @@ from .video_panel import VideoPanel
 from .tfr_panel import TFRPanel
 from .involvement_panel import InvolvementPanel
 
-from .kinematics_loader import (load_kinematics_csv, load_blink_times,
+from .kinematics_loader import (KinematicsData, load_kinematics_csv, load_blink_times,
                                 load_video_sync, load_involvement_table, load_bad_spans,
                                 load_kinematics_bad_spans, read_kinematics_bad_spans, load_peak_times)
 from .involvement_model import CLEAR_LABEL, InvolvementModel
@@ -741,15 +741,22 @@ def main():
         if not ok:
             return
 
-    eeg_path, kinematics_path = config.eeg_path(block), config.kinematics_path(block)
-    missing = [str(p) for p in (eeg_path, kinematics_path) if not p.exists()]
-    if missing:
-        QtWidgets.QMessageBox.critical(None, "File not found", "\n".join(missing))
-        return
-
-    eeg = load_with_dialog(eeg_path)
+    eeg_path = config.eeg_path(block)
+    if eeg_path.exists():
+        eeg = load_with_dialog(eeg_path)
+    else:
+        print(f"[EEG] preprocessed file not found: {eeg_path}; falling back to raw BDF")
+        raw_path = config.raw_eeg_path(block)
+        print(f"[EEG] raw BDF: {raw_path}")
+        eeg = load_with_dialog(raw_path, highpass=config.RAW_HIGHPASS)
     eeg = apply_channel_order(eeg, config.CHANNEL_ORDER_PATH)
-    kinematics = load_kinematics_csv(kinematics_path)
+
+    kinematics_path = config.kinematics_path(block)
+    if kinematics_path.exists():
+        kinematics = load_kinematics_csv(kinematics_path)
+    else:
+        print(f"[kinematics] not found: {kinematics_path}; leaving the panel empty")
+        kinematics = KinematicsData(np.empty((0, 0), dtype=np.float32), [], config.FPS, 0.0)
     ica = None
     ica_p = config.ica_path(block)
     if ica_p.exists():

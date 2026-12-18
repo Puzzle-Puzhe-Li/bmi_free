@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import mne
-from scipy.signal import resample_poly
+from scipy.signal import butter, resample_poly, sosfiltfilt
 
 from . import config
 
@@ -69,11 +69,20 @@ def _decimate_chunked(raw, picks, factor, progress):
     return out
 
 
-def load_eeg(path, target_fs=config.TARGET_FS, progress=None, use_cache=True, ch_prefix=None):
+def _highpass(data, fs, l_freq):
+    """Zero-phase high-pass filter (4th-order Butterworth) along the time axis."""
+    sos = butter(4, l_freq, btype="highpass", fs=fs, output="sos")
+    padlen = max(int(3 * fs / l_freq), 256)     # cover the filter transient (samples)
+    padlen = min(padlen, data.shape[1] - 1)
+    return sosfiltfilt(sos, data, axis=1, padlen=padlen).astype(np.float32)
+
+
+def load_eeg(path, target_fs=config.TARGET_FS, progress=None, use_cache=True, ch_prefix=None, highpass=None):
     path = Path(path)
     st = path.stat()
     tag = f"_{ch_prefix}" if ch_prefix else ""
-    cache_file = config.CACHE_DIR / f"{path.stem}{tag}_{st.st_size}_{int(st.st_mtime)}_{int(target_fs)}.npz"
+    hp_tag = f"_hp{highpass}" if highpass else ""
+    cache_file = config.CACHE_DIR / f"{path.stem}{tag}{hp_tag}_{st.st_size}_{int(st.st_mtime)}_{int(target_fs)}.npz"
 
     if progress:
         progress(0.02, "Opening file...")
@@ -111,6 +120,8 @@ def load_eeg(path, target_fs=config.TARGET_FS, progress=None, use_cache=True, ch
         names = list(raw.ch_names)
 
     data -= np.median(data, axis=1, keepdims=True).astype(np.float32)   # remove per-channel DC offset
+    if highpass is not None:
+        data = _highpass(data, float(target_fs), highpass)
     eeg = EEGData(data, names, float(target_fs), sample_start, video_start, ann)
 
     if use_cache:

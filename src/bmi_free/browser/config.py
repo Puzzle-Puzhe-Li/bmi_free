@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from bmi_free.io import get_path, path_proj
+from bmi_free.io import get_path, path_proj, get_raw_bdf_path
 
 # ---- Data locations ----
 # The data root and its subdirectories are resolved by bmi_free.io
@@ -14,6 +14,11 @@ BLOCKS = ["A00", "B00", "B01"]
 
 def eeg_path(block):
     return get_path("ecog") / f"ecog_{block}_prep.bdf"
+
+
+def raw_eeg_path(block):
+    """First raw acquisition BDF file of a block (fallback when no preprocessed EEG exists)."""
+    return get_raw_bdf_path(block)
 
 
 def kinematics_path(block):
@@ -51,7 +56,8 @@ INVOLVEMENT_DEFAULT_COLOR = (200, 200, 200)                     # color for unkn
 # ---- EEG display ----
 UV_PER_SPACING = 20.0              # initial sensitivity: µV per channel spacing
 GAIN_STEP = 1.25                   # sensitivity multiplier per ↑/↓ press
-REMOVE_WINDOW_MEAN = True          # subtract the in-window mean to avoid baseline drift pushing curves off screen
+REMOVE_WINDOW_MEAN = False         # subtract the in-window mean to avoid baseline drift pushing curves off screen
+RAW_HIGHPASS = 0.5                 # high-pass cutoff (Hz) applied when falling back to the raw acquisition BDF
 
 # ---- ICA ----
 def ica_path(block):
@@ -80,7 +86,7 @@ BLINK_TICK_HEIGHT = 0.35           # short tick height (in channel spacings)
 
 # ---- Video ----
 def video_path(block):
-    return get_path("videos") / "viz" / f"kinetics_video_grid_layout_{block}.mp4"
+    return get_path("videos") / f"kinetics_video_grid_layout_{block}.mp4"
 
 def sync_model_path(block):
     return get_path("sync") / f"model_sync_{block}_video2ecog.pkl"

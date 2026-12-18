@@ -307,6 +307,67 @@ def get_bdf_start_time(path_bdf):
         start_time = start_time.replace(microsecond=start_time.microsecond * 10)  # parsing rule differs, so multiply by 10
     return start_time
 
+def get_raw_bdf_path(block):
+    """
+    Return the path of the first raw BDF file of a block.
+
+    A raw recording folder may contain several ``*.bdf`` files when the
+    acquisition split the recording into parts; only the first one is used.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the first raw BDF file.
+    """
+    path_block = get_block_raw_path(block)
+    bdfs = sorted(path_block.glob('*.bdf'))
+    if not bdfs:
+        raise FileNotFoundError(f'No raw BDF found in {path_block}')
+    return bdfs[0]
+
+def import_raw_bdf(block, **kwargs):
+    """
+    Import the first raw BDF file of a block, correcting its measurement date.
+
+    The acquisition BDF header stores the device clock, which is not the true
+    recording time. The block's true start time (the ``start_time`` column of
+    data_info.csv, i.e. the motion-data time zero) is used to correct
+    ``raw.info['meas_date']``.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    **kwargs
+        Extra arguments forwarded to mne.io.read_raw_bdf.
+
+    Returns
+    -------
+    mne.io.Raw
+        The raw BDF data with the corrected measurement date.
+    """
+    from datetime import timezone
+    from mne.io import read_raw_bdf
+
+    path_bdf = get_raw_bdf_path(block)
+    raw = read_raw_bdf(path_bdf, verbose='CRITICAL', **kwargs)
+
+    start_time = import_data_info(block, if_select=False)['start_time']
+    if pd.notna(start_time):
+        true_start = pd.to_datetime(start_time).to_pydatetime()
+        if true_start.tzinfo is None:
+            true_start = true_start.replace(tzinfo=timezone.utc)
+        raw.set_meas_date(true_start)
+    else:
+        print(f'[WARN] block {block} has no start_time; meas_date left uncorrected')
+
+    return raw
+
 def import_ch_names():
     """
     Import the ECoG channel name list (excluding GND/REF channels that contain '11').
