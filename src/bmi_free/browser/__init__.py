@@ -1,1 +1,0 @@
-"""ECoG/behavior browser GUI (bmi_free sub-package)."""
