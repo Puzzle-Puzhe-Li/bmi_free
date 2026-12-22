@@ -37,7 +37,7 @@ BLOCK = "B00"   # block ID; matches the subfolder holding the DLC h5
 
 # Paths are resolved via bmi_free.io (see PROJ_DATA_DIR in .env)
 CAMERA_INFO_PATH = path["config"] / "camera_info.csv"
-COOR_2D_ROOT = path["coor"] / "2d_coor" / BLOCK   # directory holding the h5 files
+COOR_2D_ROOT = path["movement"] / "recon" / "2d_coor" / BLOCK   # directory holding the h5 files
 
 
 # ---- other settings (usually no need to change) --------------------------------

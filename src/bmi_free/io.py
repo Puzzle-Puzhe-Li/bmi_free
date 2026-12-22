@@ -564,7 +564,7 @@ def import_ecog_prep(block, monkey=None, postfix='_prep', **kwargs):
         tmax = raw.annotations.to_data_frame(time_format=None).set_index('description')['onset']['BAD_ACQ_SKIP'].min()
         return tmax
     
-    fname = path['ecog'] /f'ecog_{block}{postfix}.bdf'
+    fname = path['ecog'] / 'prep' / f'ecog_{block}{postfix}.bdf'
     raw = read_raw_bdf(fname, verbose='CRITICAL', **kwargs)
     raw.crop(tmax=_get_tmax(), include_tmax=False)
     raw.set_montage(import_montage(), verbose='CRITICAL')
@@ -587,7 +587,7 @@ def import_bad(block):
     pandas.DataFrame
         Bad-segment annotation table with Onset, Duration and Annotation columns.
     """
-    fname = path['ecog'] / f'ecog_{block}_cropped_filtered_rereferred_+ic_annotations.csv'
+    fname = path['ecog'] / 'ica' / f'ecog_{block}_cropped_filtered_rereferred_+ic_annotations.csv'
     df = pd.read_csv(fname)
     if df.query('Annotation == "sample_start"').empty:
         Warning('No time of sample start')
@@ -625,9 +625,9 @@ def import_miss(block, monkey=None, query=None, pad=0, manual=True):
         Missing-annotation table with Onset, Duration and Joint columns.
     """
     if manual:
-        df = pd.read_csv(path['coor'] / f'annots_{block}_bad_miss_manual.csv')
+        df = pd.read_csv(path['movement'] / 'recon' / f'annots_{block}_bad_miss_manual.csv')
     else:
-        df = pd.read_excel(path['coor'] / f'annots_{block}_bad_miss.xlsx')
+        df = pd.read_excel(path['movement'] / 'recon' / f'annots_{block}_bad_miss.xlsx')
         df['Joint'] = df['Joint'].astype(str)
 
     df['Onset'] = df['Onset'].astype(float) - pad / 2
@@ -709,7 +709,7 @@ def import_involvement(block, query=None, pad=0, postfix="_sorted"):
         Involvement annotation table with Onset, Duration and Annotation columns.
     """
 
-    fname = path['videos'] / f'involvement_{block}{postfix}.csv'
+    fname = path['movement'] / 'video' / f'involvement_{block}{postfix}.csv'
     df = pd.read_csv(fname)
 
     if not df.query('Annotation == "sample_start"').empty:
@@ -811,7 +811,7 @@ def import_pos(block, monkey=None, postfix=""):
         Position data with a two-level column index (joint, dim).
     """
     block_str = _block_str(block, monkey)
-    pos_file = path['coor'] / f'pos_{block_str}{postfix}.csv'
+    pos_file = path['movement'] / 'recon' / f'pos_{block_str}{postfix}.csv'
     df_pos = pd.read_csv(pos_file, header=[0, 1], index_col=0)
 
     return df_pos
@@ -835,7 +835,7 @@ def import_coor(block, monkey=None, postfix="_standardized"):
         Coordinate data with a two-level column index (joint, dim).
     """
     block_str = _block_str(block, monkey)
-    coor_file = path['coor'] / f'coor_{block_str}{postfix}.csv'
+    coor_file = path['movement'] / 'recon' / f'coor_{block_str}{postfix}.csv'
     df_coor = pd.read_csv(coor_file, header=[0, 1], index_col=0)
 
     return df_coor
@@ -863,7 +863,7 @@ def import_cartesian_quan(block, monkey=None, quans=None):
         List of quantified dimensions.
     """
     block_str = _block_str(block, monkey)
-    df_quan = pd.read_csv(path['coor'] / f'cartesian_quan_{block_str}.csv', index_col=0, header=[0, 1])
+    df_quan = pd.read_csv(path['movement'] / 'recon' / f'cartesian_quan_{block_str}.csv', index_col=0, header=[0, 1])
     joints = df_quan.columns.get_level_values(0).unique().to_list()
     if quans is None:
         quans = df_quan.columns.get_level_values(1).unique().to_list()
@@ -894,7 +894,7 @@ def import_euler_angle_quan(block, monkey=None, quans=None):
         List of quantified dimensions.
     """
     block_str = _block_str(block, monkey)
-    df_quan = pd.read_csv(path['coor'] / f'euler_angle_quan_{block_str}.csv', index_col=0, header=[0, 1])
+    df_quan = pd.read_csv(path['movement'] / 'recon' / f'euler_angle_quan_{block_str}.csv', index_col=0, header=[0, 1])
     joints = df_quan.columns.get_level_values(0).unique().to_list()
     if quans is None:
         quans = df_quan.columns.get_level_values(1).unique().to_list()
@@ -923,7 +923,7 @@ def import_cartesian_vel_norm(block, monkey=None, postfix="", return_joints=Fals
         Velocity-norm data; if return_joints=True, returns (df, joints).
     """
     block_str = _block_str(block, monkey)
-    df_vel_norm = pd.read_csv(path['coor'] / f'cartesian_vel_norm_{block_str}{postfix}.csv', index_col=0)
+    df_vel_norm = pd.read_csv(path['movement'] / 'recon' / f'cartesian_vel_norm_{block_str}{postfix}.csv', index_col=0)
     # joints = df_vel_norm.columns.get_level_values(0).unique().to_list()
     if return_joints:
         joints = import_joints()
@@ -954,7 +954,7 @@ def import_angle_vel(block, monkey=None, prefix="angle_vel", postfix="_smoothed"
         Angular-velocity data; if return_joints=True, returns (df, joints).
     """
     block_str = _block_str(block, monkey)
-    df_vel_norm = pd.read_csv(path['coor'] / f'{prefix}_{block_str}{postfix}.csv', index_col=0)
+    df_vel_norm = pd.read_csv(path['movement'] / 'recon' / f'{prefix}_{block_str}{postfix}.csv', index_col=0)
     # joints = df_vel_norm.columns.get_level_values(0).unique().to_list()
     if return_joints:
         joints = import_joints()
@@ -986,7 +986,7 @@ def import_kin_quan(block, monkey=None, quan="cartesian_vel_norm", postfix="_smo
         Kinematic quantified data; if return_joints=True, returns (df, joints).
     """
     block_str = _block_str(block, monkey)
-    df_vel_norm = pd.read_csv(path['coor'] / f'{quan}_{block_str}{postfix}.csv', index_col=0)
+    df_vel_norm = pd.read_csv(path['movement'] / 'recon' / f'{quan}_{block_str}{postfix}.csv', index_col=0)
     # joints = df_vel_norm.columns.get_level_values(0).unique().to_list()
     if return_joints:
         joints = import_joints()
@@ -1014,7 +1014,7 @@ def import_prep_ecog(block, monkey=None, **kwargs):
     """
     from mne.io import read_raw_fif
     block_str = _block_str(block, monkey)
-    raw = read_raw_fif(path['ecog'] / f"ecog_{block_str}_prep.fif", preload=False, **kwargs)
+    raw = read_raw_fif(path['ecog'] / 'prep' / f"ecog_{block_str}_prep.fif", preload=False, **kwargs)
     return raw
 
 def import_coor_selection(block, monkey=None):
@@ -1034,7 +1034,7 @@ def import_coor_selection(block, monkey=None):
         Boolean or integer index array.
     """
     block_str = _block_str(block, monkey)
-    selection = np.load(path['coor'] / f'coor_selection_{block_str}.npy')
+    selection = np.load(path['movement'] / 'recon' / f'coor_selection_{block_str}.npy')
     return selection
 
 def import_euler_angle(block, monkey=None):
@@ -1054,7 +1054,7 @@ def import_euler_angle(block, monkey=None):
         Euler-angle data with a two-level column index (joint, dim).
     """
     block_str = _block_str(block, monkey)
-    df_euler = pd.read_csv(path['coor'] / f'euler_angle_{block_str}.csv', header=[0, 1], index_col=0)
+    df_euler = pd.read_csv(path['movement'] / 'recon' / f'euler_angle_{block_str}.csv', header=[0, 1], index_col=0)
     return df_euler
 
 def import_ethogram(block, monkey=None):
@@ -1074,7 +1074,7 @@ def import_ethogram(block, monkey=None):
         Ethogram data.
     """
     block_str = _block_str(block, monkey)
-    df_ethogram = pd.read_csv(path['videos'] / f'ethogram_{block_str}.csv')
+    df_ethogram = pd.read_csv(path['movement'] / 'video' / f'ethogram_{block_str}.csv')
     return df_ethogram
 
 def import_pc(block, postfix='_cartesian_vel_norm'):

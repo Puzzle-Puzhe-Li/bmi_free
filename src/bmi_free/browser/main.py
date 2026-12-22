@@ -1,6 +1,7 @@
 """Entry point: python -m bmi_free.browser.main [block]   e.g. python -m bmi_free.browser.main A00"""
 import sys
 
+import mne
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
@@ -8,6 +9,7 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from . import config
 from bmi_free.io import get_path
+from bmi_free.prep import find_blink_time_from_component, prepare_ica
 from .clock import Clock
 from .eeg_loader import apply_channel_order, load_eeg
 from .signal_panel import SignalPanel
@@ -15,13 +17,90 @@ from .video_panel import VideoPanel
 from .tfr_panel import TFRPanel
 from .involvement_panel import InvolvementPanel
 
-from .kinematics_loader import (KinematicsData, load_kinematics_csv, load_blink_times,
+from .kinematics_loader import (KinematicsData, load_kinematics_csv, load_blink_times, load_blink_times_csv,
                                 load_video_sync, load_involvement_table, load_bad_spans,
                                 load_kinematics_bad_spans, read_kinematics_bad_spans, load_peak_times)
 from .involvement_model import CLEAR_LABEL, InvolvementModel
 from .selection import SelectionHost, SelectionOverlay, SelectionController
 from .ica_colors import compute_ica_colors
 from .overview_bar import OverviewBar
+
+
+class IcaWorker(QtCore.QObject):
+    """Fit ICA and export sources / component plots off the UI thread."""
+
+    done = QtCore.Signal(object, object)      # emits (ica, raw)
+    failed = QtCore.Signal(str)
+
+    def __init__(self, path, block, n_components, seed, segment, sample_start):
+        super().__init__()
+        self._path = path
+        self._block = block
+        self._n_components = n_components
+        self._seed = seed
+        self._segment = segment
+        self._sample_start = sample_start
+
+    def run(self):
+        try:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            from bmi_free.plot import plot_ica_properties, plot_ica_topomaps
+
+            raw = mne.io.read_raw_bdf(self._path, preload=False, verbose="ERROR")
+            ica, raw = prepare_ica(
+                raw, n_components=self._n_components, seed=self._seed,
+                segment=self._segment, sample_start=self._sample_start,
+                sample_duration=config.ICA_SAMPLE_DURATION,
+                muscle_threshold=config.ICA_MUSCLE_THRESHOLD,
+                muscle_freq=config.ICA_MUSCLE_FREQ)
+
+            out_dir = config.ica_dir(self._block)
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+            ica.save(config.ica_fif_in_dir_path(self._block), overwrite=True)
+
+            sources = ica.get_sources(raw)
+            sources.apply_function(
+                lambda x: x * config.ICA_SOURCES_GAIN, picks="all")
+            sources.set_channel_types({ch: "eeg" for ch in sources.ch_names})
+            sources.export(config.ica_sources_path(self._block), fmt="bdf",
+                           overwrite=True, verbose="ERROR")
+
+            fig = plot_ica_topomaps(ica)
+            fig.savefig(out_dir / config.ICA_TOPOMAP_NAME, dpi=200,
+                        bbox_inches="tight")
+            plt.close(fig)
+
+            plot_ica_properties(ica, raw, out_dir=out_dir)
+
+            self.done.emit(ica, raw)
+        except Exception as ex:
+            self.failed.emit(str(ex))
+
+
+class BlinkDetectWorker(QtCore.QObject):
+    """Detect blink times from a chosen ICA component off the UI thread."""
+
+    done = QtCore.Signal(object)      # emits np.ndarray of blink times (s, relative to sample_start)
+    failed = QtCore.Signal(str)
+
+    def __init__(self, ica, raw, blink_ic, sample_start):
+        super().__init__()
+        self._ica = ica
+        self._raw = raw
+        self._blink_ic = blink_ic
+        self._sample_start = sample_start
+
+    def run(self):
+        try:
+            times = find_blink_time_from_component(
+                self._ica, self._raw, self._blink_ic,
+                sample_start=self._sample_start)
+            self.done.emit(times)
+        except Exception as ex:
+            self.failed.emit(str(ex))
 
 
 class HelpDialog(QtWidgets.QDialog):
@@ -126,7 +205,7 @@ class JumpSlider(QtWidgets.QSlider):
 
 class MainWindow(QtWidgets.QWidget):
 
-    def __init__(self, eeg, kinematics, block, ica=None):
+    def __init__(self, eeg, kinematics, block, ica=None, raw_path=None):
         super().__init__()
         self.setWindowTitle(f"EEG Browser - block {block}")
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
@@ -140,6 +219,12 @@ class MainWindow(QtWidgets.QWidget):
             self.t0, self.t0_src = config.EEG_OFFSET, "default offset"
         # sample_start that on-disk derived data (kinematics/peaks/bad spans) is relative to
         self._data_t0 = self.t0
+        # Raw BDF source for the automatic blink detection
+        self._raw_path = raw_path
+
+        # ICA fitted by the 处理 → 独立成分分析 workflow (used to detect blinks)
+        self._ica = None
+        self._ica_raw = None
 
         # Position of video time zero on the EEG timeline
         self.video_slope, self.video_intercept = (load_video_sync(config.sync_model_path(block))
@@ -152,13 +237,23 @@ class MainWindow(QtWidgets.QWidget):
             self.v0, self.v0_src = self.t0 + config.VIDEO_OFFSET + \
                 self.video_intercept, "sample_start fallback"
 
-        # Blink times: eog_time is relative to video_start, converted to EEG time
-        vbase = eeg.video_start if eeg.video_start is not None else self.t0
-        blink_rel = load_blink_times(config.blink_path(block))
-        self.blink_times = blink_rel + vbase
-        self._blink_rel = blink_rel
-        self._blink_uses_t0 = eeg.video_start is None
-        print(f"[blink] {len(blink_rel)} events, base {vbase:.3f} s")
+        # Blink times: prefer the manually-selected component blink times (CSV in the
+        # ICA dir), then the legacy auto-detected CSV, then the video-relative table.
+        bt_path = config.ica_blink_path(block)
+        if not bt_path.exists():
+            bt_path = config.blink_times_path(block)
+        if bt_path.exists():
+            blink_rel = load_blink_times_csv(bt_path)
+            self.blink_times = blink_rel + self.t0
+            self._blink_rel = blink_rel
+            self._blink_uses_t0 = True
+        else:
+            vbase = eeg.video_start if eeg.video_start is not None else self.t0
+            blink_rel = load_blink_times(config.blink_path(block))
+            self.blink_times = blink_rel + vbase
+            self._blink_rel = blink_rel
+            self._blink_uses_t0 = eeg.video_start is None
+        print(f"[blink] {len(self._blink_rel)} events")
 
         self.clock = Clock(eeg.duration, fps=config.FPS, parent=self)
 
@@ -343,6 +438,11 @@ class MainWindow(QtWidgets.QWidget):
         menu_select = self.menu_bar.addMenu("选择")
         self.sample_start_act = menu_select.addAction("选择 sample start")
         self.sample_start_act.triggered.connect(self._pick_sample_start)
+        menu_process = self.menu_bar.addMenu("处理")
+        self.ica_act = menu_process.addAction("独立成分分析")
+        self.ica_act.triggered.connect(self._run_ica)
+        self.blink_act = menu_process.addAction("选择眨眼成分")
+        self.blink_act.triggered.connect(self._pick_blink_component)
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.addWidget(self.menu_bar)
@@ -458,6 +558,148 @@ class MainWindow(QtWidgets.QWidget):
 
         self._refresh_info()
         self._on_time(self.clock.time)
+        self.setFocus()
+
+    ICA_SEGMENT_MAP = {"低肌肉活动段": "muscle", "干净段": "clean",
+                       "采样段": "sample", "全段": "full"}
+
+    def _run_ica(self):
+        if self._raw_path is None or not self._raw_path.exists():
+            QtWidgets.QMessageBox.warning(self, "Raw BDF not found",
+                                          str(self._raw_path))
+            self.setFocus()
+            return
+
+        first = not any(config.ica_dir(self._block).glob("*sources*.bdf"))
+        d = QtWidgets.QDialog(self)
+        d.setWindowTitle("独立成分分析")
+        form = QtWidgets.QFormLayout()
+
+        seed_edit = QtWidgets.QSpinBox()
+        seed_edit.setRange(0, 1000000)
+        seed_edit.setValue(config.ICA_DEFAULT_SEED)
+
+        n_edit = QtWidgets.QSpinBox()
+        n_edit.setRange(1, 200)
+        n_edit.setValue(config.ICA_FIRST_N_COMPONENTS if first else config.ICA_DEFAULT_N_COMPONENTS)
+
+        seg_box = QtWidgets.QComboBox()
+        seg_box.addItems(config.ICA_SEGMENT_LABELS)
+        seg_box.setCurrentText(config.ICA_FIRST_SEGMENT if first else config.ICA_DEFAULT_SEGMENT)
+
+        form.addRow("种子数", seed_edit)
+        form.addRow("成分数", n_edit)
+        form.addRow("段落", seg_box)
+
+        btns = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok |
+            QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(d.accept)
+        btns.rejected.connect(d.reject)
+        lay = QtWidgets.QVBoxLayout(d)
+        lay.addLayout(form)
+        lay.addWidget(btns)
+
+        if d.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            self.setFocus()
+            return
+
+        self._ica_progress = QtWidgets.QProgressDialog(
+            "正在拟合 ICA…", "", 0, 0, self)
+        self._ica_progress.setCancelButton(None)
+        self._ica_progress.setWindowTitle("处理")
+        self._ica_progress.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+        self._ica_progress.show()
+
+        self._ica_thread = QtCore.QThread(self)
+        self._ica_worker = IcaWorker(str(self._raw_path), self._block,
+                                     n_edit.value(), seed_edit.value(),
+                                     self.ICA_SEGMENT_MAP[seg_box.currentText()],
+                                     self.t0)
+        self._ica_worker.moveToThread(self._ica_thread)
+        self._ica_thread.started.connect(self._ica_worker.run)
+        self._ica_worker.done.connect(self._on_ica_ready)
+        self._ica_worker.failed.connect(self._on_ica_failed)
+        self._ica_worker.done.connect(self._ica_thread.quit)
+        self._ica_worker.failed.connect(self._ica_thread.quit)
+        self._ica_thread.finished.connect(self._ica_worker.deleteLater)
+        self._ica_thread.finished.connect(self._ica_thread.deleteLater)
+        self._ica_thread.start()
+
+    def _pick_blink_component(self):
+        if self._ica is None:
+            QtWidgets.QMessageBox.information(
+                self, "ICA 未就绪", "请先运行「处理 → 独立成分分析」。")
+            self.setFocus()
+            return
+        names = [f"ICA{i:03d}" for i in range(self._ica.n_components)]
+        name, ok = QtWidgets.QInputDialog.getItem(
+            self, "选择眨眼成分", "请选择眨眼成分：", names, 0, False)
+        if not ok:
+            self.setFocus()
+            return
+        self._start_blink_detect(name)
+
+    def _start_blink_detect(self, blink_ic):
+        self._blink_ic_name = blink_ic
+        self._blink_progress = QtWidgets.QProgressDialog(
+            "正在检测眨眼时刻…", "", 0, 0, self)
+        self._blink_progress.setCancelButton(None)
+        self._blink_progress.setWindowTitle("处理")
+        self._blink_progress.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+        self._blink_progress.show()
+
+        self._blink_thread = QtCore.QThread(self)
+        self._blink_worker = BlinkDetectWorker(
+            self._ica, self._ica_raw, blink_ic, self.t0)
+        self._blink_worker.moveToThread(self._blink_thread)
+        self._blink_thread.started.connect(self._blink_worker.run)
+        self._blink_worker.done.connect(self._on_blink_detect_ready)
+        self._blink_worker.failed.connect(self._on_blink_detect_failed)
+        self._blink_worker.done.connect(self._blink_thread.quit)
+        self._blink_worker.failed.connect(self._blink_thread.quit)
+        self._blink_thread.finished.connect(self._blink_worker.deleteLater)
+        self._blink_thread.finished.connect(self._blink_thread.deleteLater)
+        self._blink_thread.start()
+
+    def _on_ica_ready(self, ica, raw):
+        self._ica_progress.close()
+        self._ica = ica
+        self._ica_raw = raw
+        out_dir = config.ica_dir(self._block)
+        QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl.fromLocalFile(str(out_dir)))
+        QtWidgets.QMessageBox.information(
+            self, "ICA 完成",
+            f"ICA 拟合完成（{ica.n_components} 个成分），结果已保存到：\n{out_dir}\n\n"
+            "请目视检查成分图，然后运行「处理 → 选择眨眼成分」。")
+        self.setFocus()
+
+    def _on_ica_failed(self, msg):
+        self._ica_progress.close()
+        QtWidgets.QMessageBox.critical(self, "ICA 失败", msg)
+        self.setFocus()
+
+    def _on_blink_detect_ready(self, times):
+        self._blink_progress.close()
+        times = np.asarray(times, dtype=float)
+        self._blink_rel = times
+        self._blink_uses_t0 = True
+        self.blink_times = times + self.t0
+        self.eeg_panel.set_marks(self.blink_times)
+        p = config.ica_blink_path(self._block)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"sample_time": np.round(times, 6)}).to_csv(
+            p, index=False, encoding="utf-8-sig")
+        config.ica_blink_ic_path(self._block).write_text(self._blink_ic_name, encoding="utf-8")
+        QtWidgets.QMessageBox.information(
+            self, "眨眼检测完成",
+            f"成分 {self._blink_ic_name} 检测到 {len(times)} 个眨眼时刻，已写入：\n{p}")
+        self.setFocus()
+
+    def _on_blink_detect_failed(self, msg):
+        self._blink_progress.close()
+        QtWidgets.QMessageBox.critical(self, "眨眼检测失败", msg)
         self.setFocus()
 
     def _toggle_kinematics(self):
@@ -832,12 +1074,12 @@ def main():
         if not ok:
             return
 
+    raw_path = config.raw_eeg_path(block)
     eeg_path = config.eeg_path(block)
     if eeg_path.exists():
         eeg = load_with_dialog(eeg_path)
     else:
         print(f"[EEG] preprocessed file not found: {eeg_path}; falling back to raw BDF")
-        raw_path = config.raw_eeg_path(block)
         print(f"[EEG] raw BDF: {raw_path}")
         eeg = load_with_dialog(raw_path, highpass=config.RAW_HIGHPASS)
     eeg = apply_channel_order(eeg, config.CHANNEL_ORDER_PATH)
@@ -862,7 +1104,7 @@ def main():
     print(f"[kinematics] {kinematics.data.shape[0]} joints, {kinematics.fs:g} Hz, {kinematics.duration:.2f} s, "
           f"start {kinematics.t_start:g} s")
 
-    win = MainWindow(eeg, kinematics, block, ica=ica)
+    win = MainWindow(eeg, kinematics, block, ica=ica, raw_path=raw_path)
     win.place_normal()                       # set the "restored" size and position first
     if config.START_MAXIMIZED:
         win.showMaximized()

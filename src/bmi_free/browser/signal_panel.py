@@ -306,12 +306,12 @@ class SignalPanel(QtWidgets.QWidget):
             self.mark_item = None
         if self.marks_eeg is None or len(self.marks_eeg) == 0:
             return
-        m = self.marks_eeg - self.axis_zero
-        ylo = -0.6 if self.zero_baseline else -1.5
-        xs = np.repeat(m, 2)
-        ys = np.tile([ylo, ylo + self.mark_height], len(m))
-        self.mark_item = pg.PlotCurveItem(xs, ys, connect="pairs",
-                                          pen=pg.mkPen(self.mark_color, width=2))
+        x = self.marks_eeg - self.axis_zero
+        y = np.full_like(x, -0.45 if self.zero_baseline else -0.7)
+        self.mark_item = pg.ScatterPlotItem(x=x, y=y, size=config.BLINK_DOT_SIZE,
+                                            pxMode=True, pen=pg.mkPen(None),
+                                            brush=pg.mkBrush(*self.mark_color))
+        self.mark_item.setZValue(5)
         pi.addItem(self.mark_item)
 
     # ---- rendering ----

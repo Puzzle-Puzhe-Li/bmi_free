@@ -50,6 +50,21 @@ def load_blink_times(path):
     return np.sort(t)
 
 
+def load_blink_times_csv(path):
+    """Read auto-detected blink times (s, relative to sample_start). Return empty on failure."""
+    try:
+        df = pd.read_csv(path, encoding="utf-8-sig")
+    except Exception as ex:
+        print(f"[blink] failed to read {path}: {ex}")
+        return np.array([], dtype=float)
+    df.columns = [str(c).strip() for c in df.columns]
+    if "sample_time" not in df.columns:
+        print(f"[blink] missing sample_time column; columns: {list(df.columns)}")
+        return np.array([], dtype=float)
+    t = pd.to_numeric(df["sample_time"], errors="coerce").dropna().to_numpy(dtype=float)
+    return np.sort(t)
+
+
 def load_peak_times(path):
     empty = np.array([], dtype=float), []
     try:

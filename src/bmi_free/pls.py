@@ -808,7 +808,7 @@ def pls_joints(
     
             try:
                 sample_start = import_onsets(block=block)['sample_start']
-                fname_bdf = data_path['ecog'] / f'ecog_{block}_prep.bdf'
+                fname_bdf = data_path['ecog'] / 'prep' / f'ecog_{block}_prep.bdf'
                 bdf_start_time = get_bdf_start_time(fname_bdf)
                 start_time = bdf_start_time + timedelta(seconds=float(sample_start))
                 start_time = start_time.replace(tzinfo=datetime.timezone.utc)

@@ -1,3 +1,8 @@
+"""Preprocessing helpers shared across the pipeline."""
+import numpy as np
+import mne
+
+
 def bilateral_reref(raw):
     """
     Bilateral average re-referencing: average-reference the left-hemisphere
@@ -23,3 +28,170 @@ def bilateral_reref(raw):
 
     raw = raw1.add_channels([raw2])
     return raw
+
+
+def _data_picks(raw):
+    """Indices of the data channels (everything except stim channels)."""
+    picks = [i for i, t in enumerate(raw.get_channel_types()) if t != 'stim']
+    if not picks:
+        picks = list(range(len(raw.ch_names)))
+    return picks
+
+
+def _sample_start_from_annotations(raw):
+    """Onset (s, relative to the first sample) of the 'sample_start' annotation, or None."""
+    key = 'sample_start'
+    hits = [float(o) for o, d in zip(raw.annotations.onset, raw.annotations.description)
+            if key in str(d).lower()]
+    return min(hits) if hits else None
+
+
+def _blink_thresh(sig, sfreq, n_std=3.0):
+    """Robust blink-detection threshold.
+
+    ``find_eog_events`` defaults its threshold to ``(max - min) / 4`` of the
+    filtered EOG signal, which a single large artifact can inflate.  Instead,
+    use a median-absolute-deviation estimate of the 1-10 Hz filtered signal so
+    the threshold tracks the baseline noise rather than the outliers.
+    """
+    filt = mne.filter.filter_data(
+        sig, sfreq, 1.0, 10.0, filter_length='10s',
+        l_trans_bandwidth=0.5, h_trans_bandwidth=0.5,
+        phase='zero-double', fir_window='hann', fir_design='firwin2',
+        verbose=False)
+    med = float(np.median(filt))
+    mad = float(np.median(np.abs(filt - med)))
+    return max(n_std * 1.4826 * mad, 1e-12)
+
+
+def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
+                sample_start=None, sample_duration=1800.0,
+                muscle_threshold=4.0, muscle_freq=(110.0, 140.0)):
+    """
+    Fit an ICA on the raw data restricted to ``segment``.
+
+    The segment choice is expressed uniformly as annotations on a copy of the
+    raw object, and the fit is then restricted to the samples carrying no
+    'bad' annotation (MNE's ``reject_by_annotation`` mechanism):
+
+    - ``'muscle'`` : first annotate muscle artifacts (``BAD_muscle``) with
+      MNE's ``annotate_muscle_zscore``, then fit the no-bad samples.
+    - ``'clean'``  : fit the samples that carry no 'bad' annotation already
+      present on the raw object.
+    - ``'sample'`` : annotate everything outside the sample window
+      ``[sample_start, sample_start + sample_duration]`` as bad, then fit.
+    - ``'full'``   : fit the whole recording (no rejection).
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Raw data. Data channels are every channel except stim channels.
+    n_components : int
+        Number of ICA components to fit.
+    seed : int
+        Random seed for the ICA.
+    segment : {'muscle', 'clean', 'sample', 'full'}
+        Which portion of the data to fit on (see above).
+    sample_start : float | None
+        Reference time (seconds, relative to the raw's first sample) of the
+        sample window; used for ``segment='sample'``. If ``None``, it is
+        looked up from the raw's ``sample_start`` annotation; if absent, 0.
+    sample_duration : float
+        Length of the sample window (seconds).
+    muscle_threshold : float
+        Z-score threshold for the muscle-artifact detector.
+    muscle_freq : tuple
+        (low, high) band-pass frequencies (Hz) for muscle-artifact scoring.
+
+    Returns
+    -------
+    ica : mne.preprocessing.ICA
+        The fitted ICA.
+    raw : mne.io.Raw
+        The (possibly annotated) raw copy the ICA was fitted on.
+    """
+    raw = raw.copy().load_data(verbose='ERROR')
+    picks = _data_picks(raw)
+    reject = True
+
+    if segment == 'muscle':
+        ch_types = raw.get_channel_types()
+        ch_type = 'eeg' if 'eeg' in ch_types else None
+        annot_muscle, _ = mne.preprocessing.annotate_muscle_zscore(
+            raw, threshold=muscle_threshold, ch_type=ch_type,
+            min_length_good=0.1, filter_freq=muscle_freq)
+        raw.set_annotations(raw.annotations + annot_muscle)
+    elif segment == 'sample':
+        ss = sample_start
+        if ss is None:
+            ss = _sample_start_from_annotations(raw)
+        ss = 0.0 if ss is None else float(ss)
+        sfreq = raw.info['sfreq']
+        dur = raw.n_times / sfreq
+        spans = []
+        if ss > 0:
+            spans.append((0.0, ss))
+        end = ss + sample_duration
+        if end < dur:
+            spans.append((end, dur - end))
+        if spans:
+            annot = mne.Annotations(
+                onset=[s for s, _ in spans], duration=[d for _, d in spans],
+                description=['bad_segment'] * len(spans),
+                orig_time=raw.info.get('meas_date', None))
+            raw.set_annotations(raw.annotations + annot)
+    elif segment == 'full':
+        reject = False
+    # 'clean': nothing to add, rely on the bad annotations already present.
+
+    ica = mne.preprocessing.ICA(n_components=n_components, random_state=seed)
+    ica.fit(raw, picks=picks, reject_by_annotation=reject)
+    return ica, raw
+
+
+def find_blink_time_from_component(ica, raw, blink_ic, sample_start=None,
+                                   thresh=None):
+    """
+    Detect blink times from a single ICA component's source.
+
+    Applies the ICA to the whole recording, runs MNE's ``find_eog_events`` on
+    the chosen component and returns the blink times relative to
+    ``sample_start``.
+
+    Parameters
+    ----------
+    ica : mne.preprocessing.ICA
+        Fitted ICA.
+    raw : mne.io.Raw
+        Raw data the ICA was fitted on (used to compute the sources).
+    blink_ic : str
+        Channel name of the blink component (e.g. ``'ICA009'``).
+    sample_start : float | None
+        Reference time (seconds, relative to the raw's first sample) from
+        which the returned blink times are measured. If ``None``, it is looked
+        up from the raw's ``sample_start`` annotation; if absent, 0.
+    thresh : float | None
+        Detection threshold for ``find_eog_events``. If ``None``, a robust
+        MAD-based estimate of the 1-10 Hz filtered signal is used.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted blink times in seconds, relative to ``sample_start``.
+    """
+    sfreq = raw.info['sfreq']
+    first_samp = raw.first_samp
+
+    sources = ica.get_sources(raw)
+    sig = sources.get_data(picks=blink_ic)[0]
+    th = _blink_thresh(sig, sfreq) if thresh is None else float(thresh)
+    ev = mne.preprocessing.find_eog_events(
+        sources, ch_name=blink_ic, reject_by_annotation=True,
+        thresh=th, verbose='ERROR')
+    times = (ev[:, 0].astype(float) - first_samp) / sfreq
+
+    ss = sample_start
+    if ss is None:
+        ss = _sample_start_from_annotations(raw)
+    ss = 0.0 if ss is None else float(ss)
+    return np.sort(times - ss)

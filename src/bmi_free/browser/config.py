@@ -13,7 +13,7 @@ BLOCKS = ["A00", "B00", "B01"]
 
 
 def eeg_path(block):
-    return get_path("ecog") / f"ecog_{block}_prep.bdf"
+    return get_path("ecog") / "prep" / f"ecog_{block}_prep.bdf"
 
 
 def raw_eeg_path(block):
@@ -22,7 +22,7 @@ def raw_eeg_path(block):
 
 
 def kinematics_path(block):
-    return get_path("coor") / f"cartesian_vel_norm_{block}.csv"
+    return get_path("movement") / "recon" / f"cartesian_vel_norm_{block}.csv"
 
 
 TARGET_FS = 500                    # EEG display sampling rate (Hz)
@@ -48,8 +48,8 @@ START_MAXIMIZED = True             # start maximized
 
 # ---- Involvement ----
 def involvement_path(block):
-    # return get_path("videos") / f"involvement_{block}_sorted2.csv"
-    return get_path("videos") / f"involvement_{block}_edited.csv"
+    # return get_path("movement") / "video" / f"involvement_{block}_sorted2.csv"
+    return get_path("movement") / "video" / f"involvement_{block}_edited.csv"
 
 INVOLVEMENT_ORDER = ["Resting", "Partial-body", "Whole-body"]   # legend order
 INVOLVEMENT_DEFAULT_COLOR = (200, 200, 200)                     # color for unknown categories
@@ -62,7 +62,7 @@ RAW_HIGHPASS = 0.5                 # high-pass cutoff (Hz) applied when falling 
 
 # ---- ICA ----
 def ica_path(block):
-    return get_path("ecog") / f"ecog_{block}_cropped_filtered_rereferred_annotated_+ic.bdf"
+    return get_path("ecog") / "ica" / f"ecog_{block}_cropped_filtered_rereferred_annotated_+ic.bdf"
 
 def ica_img_dir(block):
     return get_path("ecog") / "ica" / block
@@ -70,27 +70,71 @@ def ica_img_dir(block):
 ICA_TOPOMAP_NAME = "topomap.png"
 
 def ica_fif_path(block):
-    return get_path("ecog") / f"ica_{block}.fif"
+    return get_path("ecog") / "ica" / f"ica_{block}.fif"
 
 def ica_annotation_path(block):
-    return get_path("ecog") / f"ecog_{block}_cropped_filtered_rereferred_+ic_annotations.csv"
+    return get_path("ecog") / "ica" / f"ecog_{block}_cropped_filtered_rereferred_+ic_annotations.csv"
 
 ICA_PREFIX = "ICA"                 # keep only channels whose name starts with this prefix (case-insensitive)
 ICA_UV_PER_SPACING = 60.0          # ICA panel initial sensitivity; tune to the actual amplitude
 
+# ---- ICA workflow (manual blink-component selection) ----
+def ica_dir(block):
+    """Directory holding ICA results for a block (fif, sources bdf, plots, blink csv)."""
+    return get_path("ecog") / "ica" / block
+
+def ica_sources_path(block):
+    return ica_dir(block) / f"ica_{block}_sources.bdf"
+
+def ica_fif_in_dir_path(block):
+    return ica_dir(block) / f"ica_{block}.fif"
+
+def ica_blink_path(block):
+    """Detected blink times (s, relative to sample_start), written as CSV by the 处理 menu."""
+    return ica_dir(block) / f"ica_{block}_blink.csv"
+
+def ica_blink_ic_path(block):
+    """Name of the blink component chosen for the block (single-line text)."""
+    return ica_dir(block) / f"ica_{block}_blink_ic.txt"
+
+ICA_SOURCES_GAIN = 20.0            # gain applied to ICA sources before BDF export
+ICA_SEGMENT_LABELS = ["低肌肉活动段", "干净段", "采样段", "全段"]
+ICA_DEFAULT_SEED = 42
+ICA_DEFAULT_N_COMPONENTS = 30
+ICA_FIRST_N_COMPONENTS = 10
+ICA_DEFAULT_SEGMENT = "干净段"
+ICA_FIRST_SEGMENT = "低肌肉活动段"
+ICA_MUSCLE_FREQ = (110.0, 140.0)
+ICA_MUSCLE_THRESHOLD = 4.0
+ICA_SAMPLE_DURATION = 1800.0
+ICA_TOPOMAP_NAME = "ica_topomaps.png"
+
+BLINK_DOT_SIZE = 6                 # blink marker dot size (px)
+
 # ---- Blink markers ----
 def blink_path(block):
-    return get_path("sync") / f"blink_frames_{block}.xlsx"
+    return ica_dir(block) / f"blink_frames_{block}.xlsx"
+
+def blink_times_path(block):
+    """Legacy auto-detected blink times (s, relative to sample_start)."""
+    return ica_dir(block) / f"blink_times_{block}.csv"
 
 BLINK_COLOR = (70, 70, 70)         # dark gray
 BLINK_TICK_HEIGHT = 0.35           # short tick height (in channel spacings)
 
+# ---- Automatic blink detection (find_blink_time) ----
+BLINK_ICA_COMPONENTS = 10          # number of ICA components to fit
+BLINK_MAX_CLEAN = 300.0            # max duration (s) of clean data used to fit the ICA
+BLINK_MUSCLE_FREQ = (110.0, 140.0) # muscle-artifact band-pass (Hz)
+BLINK_BETA_FREQ = (12.0, 30.0)     # beta band used to rank clean segments (Hz)
+BLINK_MUSCLE_THRESHOLD = 4.0       # z-score threshold for the muscle-artifact detector
+
 # ---- Video ----
 def video_path(block):
-    return get_path("videos") / f"kinetics_video_grid_layout_{block}.mp4"
+    return get_path("movement") / "video" / f"kinetics_video_grid_layout_{block}.mp4"
 
 def sync_model_path(block):
-    return get_path("sync") / f"model_sync_{block}_video2ecog.pkl"
+    return ica_dir(block) / f"model_sync_{block}_video2ecog.pkl"
 
 USE_VIDEO_SYNC = True              # use the sync model intercept to correct the video timeline
 
@@ -105,13 +149,13 @@ KINEMATICS_YPAD_TOP = 2.0
 KINEMATICS_PER_SPACING = 10        # initial sensitivity: this percentile of all values per channel spacing
 
 def kinematics_alt_path(block):
-    return get_path("coor") / f"segment_angvel_{block}.csv"
+    return get_path("movement") / "recon" / f"segment_angvel_{block}.csv"
 
 def kinematics_bad_path(block):
-    return get_path("coor") / f"annots_{block}_bad_miss.xlsx"
+    return get_path("movement") / "recon" / f"annots_{block}_bad_miss.xlsx"
 
 def peak_path(block, frame):
-    return get_path("coor") / "peak_times" / f"peak_times_whole_vel_{frame}_{block}.csv"
+    return get_path("movement") / "recon" / "peak_times" / f"peak_times_whole_vel_{frame}_{block}.csv"
 
 PEAK_DOT_SIZE = 6
 
