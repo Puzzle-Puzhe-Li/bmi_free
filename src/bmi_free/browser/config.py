@@ -107,6 +107,8 @@ ICA_FIRST_SEGMENT = "低肌肉活动段"
 ICA_MUSCLE_FREQ = (110.0, 140.0)
 ICA_MUSCLE_THRESHOLD = 4.0
 ICA_SAMPLE_DURATION = 1800.0
+ICA_MAX_EPOCHS = 300
+ICA_FIT_SFREQ = 200.0
 ICA_TOPOMAP_NAME = "ica_topomaps.png"
 
 BLINK_DOT_SIZE = 6                 # blink marker dot size (px)

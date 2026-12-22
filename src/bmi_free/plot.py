@@ -6,7 +6,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import seaborn as sns
 
 from matplotlib import pyplot as plt
 from matplotlib.colors import Colormap
@@ -1053,7 +1052,7 @@ def plot_ica_topomaps(ica, picks=None, ncols=5, panel_size=(1.2, 1.5), **kwargs)
 
 def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
                         psd_args=None, figsize=(10, 6), dpi=200,
-                        width_ratios=(8, 1), n_bins=50):
+                        width_ratios=(8, 1), n_bins=50, max_epochs=None):
     from bmi_free.viz.cortex import plot_topomap, build_montage
 
     out_dir = Path(out_dir)
@@ -1066,6 +1065,9 @@ def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
 
     sources = ica.get_sources(inst)
     epochs = mne.make_fixed_length_epochs(sources, duration=duration, preload=True, verbose="CRITICAL")
+    if max_epochs is not None and len(epochs) > max_epochs:
+        idx = np.unique(np.linspace(0, len(epochs) - 1, max_epochs).round().astype(int))
+        epochs = epochs[idx]
     src_data = epochs.get_data(picks='all')
     ep_times = epochs.times
     t_min = epochs.events[:, 0] / epochs.info['sfreq'] / 60

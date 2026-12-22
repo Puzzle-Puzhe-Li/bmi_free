@@ -9,7 +9,7 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from . import config
 from bmi_free.io import get_path
-from bmi_free.prep import find_blink_time_from_component, prepare_ica
+from bmi_free.prep import find_blink_time_from_sources, prepare_ica
 from .clock import Clock
 from .eeg_loader import apply_channel_order, load_eeg
 from .signal_panel import SignalPanel
@@ -31,6 +31,7 @@ class IcaWorker(QtCore.QObject):
 
     done = QtCore.Signal(object, object)      # emits (ica, raw)
     failed = QtCore.Signal(str)
+    progress = QtCore.Signal(str)             # emits stage label text
 
     def __init__(self, path, block, n_components, seed, segment, sample_start):
         super().__init__()
@@ -48,32 +49,44 @@ class IcaWorker(QtCore.QObject):
             import matplotlib.pyplot as plt
             from bmi_free.plot import plot_ica_properties, plot_ica_topomaps
 
+            self.progress.emit("读取原始 BDF…")
             raw = mne.io.read_raw_bdf(self._path, preload=False, verbose="ERROR")
             ica, raw = prepare_ica(
                 raw, n_components=self._n_components, seed=self._seed,
                 segment=self._segment, sample_start=self._sample_start,
                 sample_duration=config.ICA_SAMPLE_DURATION,
                 muscle_threshold=config.ICA_MUSCLE_THRESHOLD,
-                muscle_freq=config.ICA_MUSCLE_FREQ)
+                muscle_freq=config.ICA_MUSCLE_FREQ,
+                progress=self.progress.emit,
+                fit_sfreq=config.ICA_FIT_SFREQ)
 
             out_dir = config.ica_dir(self._block)
             out_dir.mkdir(parents=True, exist_ok=True)
 
+            self.progress.emit("保存 ICA 结果…")
             ica.save(config.ica_fif_in_dir_path(self._block), overwrite=True)
 
+            self.progress.emit("导出 ICA sources…")
             sources = ica.get_sources(raw)
             sources.apply_function(
                 lambda x: x * config.ICA_SOURCES_GAIN, picks="all")
-            sources.set_channel_types({ch: "eeg" for ch in sources.ch_names})
+            sources.set_channel_types({ch: "misc" for ch in sources.ch_names})
+            n_ch = len(sources.ch_names)
+            sources._raw_extras = [{"units": np.full(n_ch, 1.0)}]
+            sources._read_picks = [np.arange(n_ch)]
+            sources._orig_units = {ch: "uV" for ch in sources.ch_names}
             sources.export(config.ica_sources_path(self._block), fmt="bdf",
                            overwrite=True, verbose="ERROR")
 
+            self.progress.emit("绘制成分地形图…")
             fig = plot_ica_topomaps(ica)
             fig.savefig(out_dir / config.ICA_TOPOMAP_NAME, dpi=200,
                         bbox_inches="tight")
             plt.close(fig)
 
-            plot_ica_properties(ica, raw, out_dir=out_dir)
+            self.progress.emit("绘制成分属性图…")
+            plot_ica_properties(ica, raw, out_dir=out_dir,
+                                max_epochs=config.ICA_MAX_EPOCHS)
 
             self.done.emit(ica, raw)
         except Exception as ex:
@@ -86,18 +99,18 @@ class BlinkDetectWorker(QtCore.QObject):
     done = QtCore.Signal(object)      # emits np.ndarray of blink times (s, relative to sample_start)
     failed = QtCore.Signal(str)
 
-    def __init__(self, ica, raw, blink_ic, sample_start):
+    def __init__(self, sources_path, blink_ic, sample_start):
         super().__init__()
-        self._ica = ica
-        self._raw = raw
+        self._sources_path = sources_path
         self._blink_ic = blink_ic
         self._sample_start = sample_start
 
     def run(self):
         try:
-            times = find_blink_time_from_component(
-                self._ica, self._raw, self._blink_ic,
-                sample_start=self._sample_start)
+            sources = mne.io.read_raw_bdf(
+                str(self._sources_path), preload=True, verbose="ERROR")
+            times = find_blink_time_from_sources(
+                sources, self._blink_ic, sample_start=self._sample_start)
             self.done.emit(times)
         except Exception as ex:
             self.failed.emit(str(ex))
@@ -221,10 +234,17 @@ class MainWindow(QtWidgets.QWidget):
         self._data_t0 = self.t0
         # Raw BDF source for the automatic blink detection
         self._raw_path = raw_path
+        self._block = block
+        self._blink_ic_name = None
 
         # ICA fitted by the 处理 → 独立成分分析 workflow (used to detect blinks)
         self._ica = None
         self._ica_raw = None
+        self._ica_sources_names = []
+        self._ica_thread = None
+        self._ica_worker = None
+        self._blink_thread = None
+        self._blink_worker = None
 
         # Position of video time zero on the EEG timeline
         self.video_slope, self.video_intercept = (load_video_sync(config.sync_model_path(block))
@@ -278,6 +298,7 @@ class MainWindow(QtWidgets.QWidget):
         kinematics_bad = [(a + self.t0, b + self.t0) for a, b in load_kinematics_bad_spans(config.kinematics_bad_path(block))]
         print(f"[kinematics bad span] {len(kinematics_bad)} spans")
         print(f"[bad span] {len(bad_spans)} spans")
+        self._bad_spans = bad_spans
 
         self.kinematics_panel = SignalPanel(
             kinematics.data, kinematics.names, kinematics.fs, self.clock,
@@ -293,43 +314,13 @@ class MainWindow(QtWidgets.QWidget):
             t_offset=0.0,
             unit_per_spacing=config.UV_PER_SPACING, remove_mean=config.REMOVE_WINDOW_MEAN,
             zero_baseline=False, show_time_axis=False, axis_zero=self.t0,
-            marks=self.blink_times, mark_color=config.BLINK_COLOR,
-            mark_height=config.BLINK_TICK_HEIGHT,
             ylabel="EEG (μV)", shade=bad_spans)
 
         self.ica_panel = None
         if ica is not None:
-            if ica.sample_start is not None:
-                ica_off = self.t0 - ica.sample_start
-            else:
-                print("[ICA] no sample_start annotation; treating t_offset=0")
-                ica_off = 0.0
-            print(f"[ICA] {ica.data.shape[0]} components, {ica.duration:.2f} s, "
-                  f"sample_start = {ica.sample_start}, t_offset = {ica_off:.3f}")
-
-            # ---- Color components by channel weights ----
-            ica_colors, ica_labels = {}, {}
-            fp = config.ica_fif_path(block)
-            if fp.exists():
-                try:
-                    ica_colors, ica_labels = compute_ica_colors(
-                        fp, ica.names, config.CHANNEL_COLORS)
-                except Exception as ex:
-                    print(f"[ICA] failed to read weights; leaving uncolored: {ex}")
-            else:
-                print(f"[ICA] not found: {fp}; leaving uncolored")
-
-            disp_names = [ica_labels.get(n.strip(), n) for n in ica.names]
-            self._ica_name_map = {d: n.strip() for d, n in zip(disp_names, ica.names)}
-            self.ica_panel = SignalPanel(
-                ica.data, disp_names, ica.fs, self.clock,
-                colors={ica_labels[k]: v for k, v in ica_colors.items()},
-                t_offset=ica_off,
-                unit_per_spacing=config.ICA_UV_PER_SPACING,
-                remove_mean=config.REMOVE_WINDOW_MEAN,
-                zero_baseline=False, show_time_axis=False, axis_zero=self.t0,
-                ylabel="ICA", shade=bad_spans)
-            self.ica_panel.setMinimumSize(100, 50)
+            self.ica_panel = self._create_ica_panel(ica)
+            self._ica_sources_names = [n.strip() for n in ica.names]
+            self._set_blink_peaks()
 
         inv_df = load_involvement_table(config.involvement_path(block))
         self.inv_model = InvolvementModel(inv_df, self.t0, parent=self)
@@ -342,6 +333,7 @@ class MainWindow(QtWidgets.QWidget):
 
         extra = None
         if ica is not None:
+            ica_off, _, _ = self._ica_display(ica)
             extra = {f"{block}_ica": (ica.data, [n.strip() for n in ica.names], ica_off)}
         self.tfr_panel = TFRPanel(
             eeg.data, eeg.names, eeg.fs, self.clock,
@@ -401,6 +393,7 @@ class MainWindow(QtWidgets.QWidget):
 
         self.right_w = SelectionHost()
         right = QtWidgets.QVBoxLayout(self.right_w)
+        self._right_layout = right
         right.setContentsMargins(0, 0, 0, 0)
         right.addWidget(self.kinematics_panel, config.STRETCH_KINEMATICS)
         right.addWidget(self.eeg_panel, config.STRETCH_EEG)
@@ -455,8 +448,6 @@ class MainWindow(QtWidgets.QWidget):
         self.rate_box.currentIndexChanged.connect(
             lambda: self.clock.set_rate(self.rate_box.currentData()))
         self.mean_chk.toggled.connect(self.eeg_panel.set_remove_mean)
-        if self.ica_panel is not None:
-            self.mean_chk.toggled.connect(self.ica_panel.set_remove_mean)
         self.clock.timeChanged.connect(self._on_time)
         self.clock.playingChanged.connect(
             lambda p: self.btn.setText("⏸ Pause" if p else "▶ Play"))
@@ -470,12 +461,7 @@ class MainWindow(QtWidgets.QWidget):
         self.eeg_panel.channelDoubleClicked.connect(self.tfr_panel.set_channel)
         self.kinematics_panel.rightClicked.connect(lambda gp: self._bad_menu("kinematics", gp))
         self.eeg_panel.rightClicked.connect(lambda gp: self._bad_menu("eeg", gp))
-        if self.ica_panel is not None:
-            self.ica_panel.rightClicked.connect(lambda gp: self._bad_menu("eeg", gp))
-        if self.ica_panel is not None:
-            self.ica_panel.channelDoubleClicked.connect(self._ica_tfr)
-            self.ica_panel.channelAltClicked.connect(self._show_ic)
-            self.ica_panel.axisLabelClicked.connect(self._show_topomap)
+        self._wire_ica_panel()
         self._on_time(0.0)
         self._refresh_info()
         self.setMinimumSize(640, 480)
@@ -551,10 +537,10 @@ class MainWindow(QtWidgets.QWidget):
                 self.tfr_panel.time_axis.offset = (
                     self.t0 - self.v0) if self.tfr_panel.video_mode else None
 
-        # Blink marks: in fallback mode they are relative to sample_start
+        # Blink peaks: shown on the ICA panel blink component
         if self._blink_uses_t0:
             self.blink_times = self._blink_rel + self.t0
-            self.eeg_panel.set_marks(self.blink_times)
+            self._set_blink_peaks()
 
         self._refresh_info()
         self._on_time(self.clock.time)
@@ -618,6 +604,7 @@ class MainWindow(QtWidgets.QWidget):
                                      self.t0)
         self._ica_worker.moveToThread(self._ica_thread)
         self._ica_thread.started.connect(self._ica_worker.run)
+        self._ica_worker.progress.connect(self._ica_progress.setLabelText)
         self._ica_worker.done.connect(self._on_ica_ready)
         self._ica_worker.failed.connect(self._on_ica_failed)
         self._ica_worker.done.connect(self._ica_thread.quit)
@@ -627,12 +614,12 @@ class MainWindow(QtWidgets.QWidget):
         self._ica_thread.start()
 
     def _pick_blink_component(self):
-        if self._ica is None:
+        names = list(self._ica_sources_names)
+        if not names:
             QtWidgets.QMessageBox.information(
                 self, "ICA 未就绪", "请先运行「处理 → 独立成分分析」。")
             self.setFocus()
             return
-        names = [f"ICA{i:03d}" for i in range(self._ica.n_components)]
         name, ok = QtWidgets.QInputDialog.getItem(
             self, "选择眨眼成分", "请选择眨眼成分：", names, 0, False)
         if not ok:
@@ -641,6 +628,13 @@ class MainWindow(QtWidgets.QWidget):
         self._start_blink_detect(name)
 
     def _start_blink_detect(self, blink_ic):
+        sources_path = config.ica_sources_path(self._block)
+        if not sources_path.exists():
+            QtWidgets.QMessageBox.warning(
+                self, "ICA sources 未找到",
+                f"未找到 ICA sources 文件：\n{sources_path}")
+            self.setFocus()
+            return
         self._blink_ic_name = blink_ic
         self._blink_progress = QtWidgets.QProgressDialog(
             "正在检测眨眼时刻…", "", 0, 0, self)
@@ -651,7 +645,7 @@ class MainWindow(QtWidgets.QWidget):
 
         self._blink_thread = QtCore.QThread(self)
         self._blink_worker = BlinkDetectWorker(
-            self._ica, self._ica_raw, blink_ic, self.t0)
+            sources_path, blink_ic, self.t0)
         self._blink_worker.moveToThread(self._blink_thread)
         self._blink_thread.started.connect(self._blink_worker.run)
         self._blink_worker.done.connect(self._on_blink_detect_ready)
@@ -666,6 +660,15 @@ class MainWindow(QtWidgets.QWidget):
         self._ica_progress.close()
         self._ica = ica
         self._ica_raw = raw
+
+        sources_path = config.ica_sources_path(self._block)
+        if sources_path.exists():
+            try:
+                ica_data = load_with_dialog(sources_path, ch_prefix=config.ICA_PREFIX)
+                self._set_ica_panel_data(ica_data)
+            except Exception as ex:
+                print(f"[ICA] failed to load sources into the panel: {ex}")
+
         out_dir = config.ica_dir(self._block)
         QtGui.QDesktopServices.openUrl(
             QtCore.QUrl.fromLocalFile(str(out_dir)))
@@ -686,7 +689,7 @@ class MainWindow(QtWidgets.QWidget):
         self._blink_rel = times
         self._blink_uses_t0 = True
         self.blink_times = times + self.t0
-        self.eeg_panel.set_marks(self.blink_times)
+        self._set_blink_peaks()
         p = config.ica_blink_path(self._block)
         p.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame({"sample_time": np.round(times, 6)}).to_csv(
@@ -701,6 +704,90 @@ class MainWindow(QtWidgets.QWidget):
         self._blink_progress.close()
         QtWidgets.QMessageBox.critical(self, "眨眼检测失败", msg)
         self.setFocus()
+
+    def _ica_display(self, ica_data):
+        if ica_data.sample_start is not None:
+            ica_off = self.t0 - ica_data.sample_start
+        else:
+            print("[ICA] no sample_start annotation; treating t_offset=0")
+            ica_off = 0.0
+        print(f"[ICA] {ica_data.data.shape[0]} components, {ica_data.duration:.2f} s, "
+              f"sample_start = {ica_data.sample_start}, t_offset = {ica_off:.3f}")
+
+        ica_colors, ica_labels = {}, {}
+        fp = config.ica_fif_in_dir_path(self._block)
+        if not fp.exists():
+            fp = config.ica_fif_path(self._block)
+        if fp.exists():
+            try:
+                ica_colors, ica_labels = compute_ica_colors(
+                    fp, ica_data.names, config.CHANNEL_COLORS)
+            except Exception as ex:
+                print(f"[ICA] failed to read weights; leaving uncolored: {ex}")
+        else:
+            print(f"[ICA] not found: {fp}; leaving uncolored")
+
+        disp_names = [ica_labels.get(n.strip(), n) for n in ica_data.names]
+        self._ica_name_map = {d: n.strip() for d, n in zip(disp_names, ica_data.names)}
+        colors = {ica_labels[k]: v for k, v in ica_colors.items()}
+        return ica_off, disp_names, colors
+
+    def _create_ica_panel(self, ica_data):
+        ica_off, disp_names, colors = self._ica_display(ica_data)
+        panel = SignalPanel(
+            ica_data.data, disp_names, ica_data.fs, self.clock,
+            colors=colors, t_offset=ica_off,
+            unit_per_spacing=config.ICA_UV_PER_SPACING,
+            remove_mean=config.REMOVE_WINDOW_MEAN,
+            zero_baseline=False, show_time_axis=False, axis_zero=self.t0,
+            ylabel="ICA", shade=self._bad_spans)
+        panel.setMinimumSize(100, 50)
+        return panel
+
+    def _update_ica_panel_data(self, ica_data):
+        ica_off, disp_names, colors = self._ica_display(ica_data)
+        self.ica_panel.set_data(
+            ica_data.data, disp_names, ica_data.fs, ica_off,
+            colors=colors, unit_per_spacing=config.ICA_UV_PER_SPACING,
+            ylabel="ICA")
+
+    def _set_ica_panel_data(self, ica_data):
+        self._ica_sources_names = [n.strip() for n in ica_data.names]
+        ica_off, disp_names, _ = self._ica_display(ica_data)
+        for i, n in enumerate(disp_names):
+            self.tfr_panel.sources[n.strip()] = (ica_data.data, i, f"{self._block}_ica", ica_off)
+        if self.ica_panel is None:
+            self.ica_panel = self._create_ica_panel(ica_data)
+            self._right_layout.insertWidget(2, self.ica_panel, config.STRETCH_ICA)
+            self._wire_ica_panel()
+            self.selector.add_panel(self.ica_panel)
+        else:
+            self._update_ica_panel_data(ica_data)
+        self._set_blink_peaks()
+
+    def _set_blink_peaks(self):
+        if self.ica_panel is None:
+            return
+        name = self._blink_ic_name
+        if not name:
+            p = config.ica_blink_ic_path(self._block)
+            if p.exists():
+                name = p.read_text(encoding="utf-8").strip() or None
+        if not name or self.blink_times is None or len(self.blink_times) == 0:
+            self.ica_panel.set_peaks([], [])
+            return
+        self.ica_panel.set_peaks(self.blink_times, [name] * len(self.blink_times),
+                                 colors={name: config.BLINK_COLOR})
+
+    def _wire_ica_panel(self):
+        p = self.ica_panel
+        if p is None:
+            return
+        self.mean_chk.toggled.connect(p.set_remove_mean)
+        p.rightClicked.connect(lambda gp: self._bad_menu("eeg", gp))
+        p.channelDoubleClicked.connect(self._ica_tfr)
+        p.channelAltClicked.connect(self._show_ic)
+        p.axisLabelClicked.connect(self._show_topomap)
 
     def _toggle_kinematics(self):
         if self._kinematics_alt is None:
@@ -1040,9 +1127,23 @@ class MainWindow(QtWidgets.QWidget):
             if r != QtWidgets.QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return
+        self._shutdown_workers()
         if self.video_panel is not None:
             self.video_panel.release()
         super().closeEvent(e)
+
+    def _shutdown_workers(self):
+        for attr in ("_ica_thread", "_blink_thread"):
+            thread = getattr(self, attr, None)
+            if thread is None:
+                continue
+            try:
+                if thread.isRunning():
+                    thread.quit()
+                    thread.wait(3000)
+            except RuntimeError:
+                pass
+            setattr(self, attr, None)
 
 
 def load_with_dialog(path, **kw):
@@ -1091,7 +1192,7 @@ def main():
         print(f"[kinematics] not found: {kinematics_path}; leaving the panel empty")
         kinematics = KinematicsData(np.empty((0, 0), dtype=np.float32), [], config.FPS, 0.0)
     ica = None
-    ica_p = config.ica_path(block)
+    ica_p = config.ica_sources_path(block)
     if ica_p.exists():
         ica = load_with_dialog(ica_p, ch_prefix=config.ICA_PREFIX)
     else:

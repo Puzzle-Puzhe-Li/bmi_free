@@ -66,7 +66,8 @@ def _blink_thresh(sig, sfreq, n_std=3.0):
 
 def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
                 sample_start=None, sample_duration=1800.0,
-                muscle_threshold=4.0, muscle_freq=(110.0, 140.0)):
+                muscle_threshold=4.0, muscle_freq=(110.0, 140.0),
+                progress=None, fit_sfreq=None):
     """
     Fit an ICA on the raw data restricted to ``segment``.
 
@@ -102,6 +103,12 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
         Z-score threshold for the muscle-artifact detector.
     muscle_freq : tuple
         (low, high) band-pass frequencies (Hz) for muscle-artifact scoring.
+    progress : callable | None
+        Optional callback ``progress(message: str)`` invoked at each long stage.
+    fit_sfreq : float | None
+        If set and above the raw sampling rate, downsample a copy for the ICA
+        fit only (the returned ``raw`` keeps its original rate). Speeds up the
+        fit at negligible cost for low-frequency artifact components.
 
     Returns
     -------
@@ -112,11 +119,22 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     """
     raw = raw.copy().load_data(verbose='ERROR')
     picks = _data_picks(raw)
+
+    if progress is not None:
+        progress("高通滤波…")
+    raw.filter(l_freq=1.0, h_freq=None, picks=picks, verbose='ERROR')
+
+    if progress is not None:
+        progress("全局平均参考…")
+    raw.set_eeg_reference('average', verbose='ERROR')
+
     reject = True
 
     if segment == 'muscle':
         ch_types = raw.get_channel_types()
         ch_type = 'eeg' if 'eeg' in ch_types else None
+        if progress is not None:
+            progress("标注肌肉伪迹…")
         annot_muscle, _ = mne.preprocessing.annotate_muscle_zscore(
             raw, threshold=muscle_threshold, ch_type=ch_type,
             min_length_good=0.1, filter_freq=muscle_freq)
@@ -144,8 +162,15 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
         reject = False
     # 'clean': nothing to add, rely on the bad annotations already present.
 
+    fit_raw = raw
+    if fit_sfreq is not None and raw.info['sfreq'] > fit_sfreq:
+        if progress is not None:
+            progress("降采样以加速拟合…")
+        fit_raw = raw.copy().resample(fit_sfreq, verbose='ERROR')
+    if progress is not None:
+        progress("ICA 拟合中…")
     ica = mne.preprocessing.ICA(n_components=n_components, random_state=seed)
-    ica.fit(raw, picks=picks, reject_by_annotation=reject)
+    ica.fit(fit_raw, picks=picks, reject_by_annotation=reject)
     return ica, raw
 
 
@@ -179,10 +204,40 @@ def find_blink_time_from_component(ica, raw, blink_ic, sample_start=None,
     np.ndarray
         Sorted blink times in seconds, relative to ``sample_start``.
     """
-    sfreq = raw.info['sfreq']
-    first_samp = raw.first_samp
-
     sources = ica.get_sources(raw)
+    return find_blink_time_from_sources(sources, blink_ic, sample_start, thresh)
+
+
+def find_blink_time_from_sources(sources, blink_ic, sample_start=None,
+                                 thresh=None):
+    """Detect blink times from an already-computed ICA sources object.
+
+    Equivalent to ``find_blink_time_from_component`` but takes the ICA sources
+    directly (for example read back from the exported sources BDF) instead of
+    recomputing them from a fitted ICA and a raw recording.
+
+    Parameters
+    ----------
+    sources : mne.io.Raw
+        ICA sources, one channel per component.
+    blink_ic : str
+        Channel name of the blink component (e.g. ``'ICA009'``).
+    sample_start : float | None
+        Reference time (seconds, relative to the first sample) from which the
+        returned blink times are measured. If ``None``, it is looked up from
+        the ``sample_start`` annotation; if absent, 0.
+    thresh : float | None
+        Detection threshold for ``find_eog_events``. If ``None``, a robust
+        MAD-based estimate of the 1-10 Hz filtered signal is used.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted blink times in seconds, relative to ``sample_start``.
+    """
+    sfreq = sources.info['sfreq']
+    first_samp = sources.first_samp
+
     sig = sources.get_data(picks=blink_ic)[0]
     th = _blink_thresh(sig, sfreq) if thresh is None else float(thresh)
     ev = mne.preprocessing.find_eog_events(
@@ -192,6 +247,6 @@ def find_blink_time_from_component(ica, raw, blink_ic, sample_start=None,
 
     ss = sample_start
     if ss is None:
-        ss = _sample_start_from_annotations(raw)
+        ss = _sample_start_from_annotations(sources)
     ss = 0.0 if ss is None else float(ss)
     return np.sort(times - ss)

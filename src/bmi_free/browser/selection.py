@@ -85,6 +85,11 @@ class SelectionController(QtCore.QObject):
             vp.installEventFilter(self)
         self._anchor = None
 
+    def add_panel(self, panel):
+        vp = panel.plot.viewport()
+        self._views[vp] = panel.plot
+        vp.installEventFilter(self)
+
     def _t_at(self, gp):
         """Global position -> EEG time (all panels share the same x axis; convert via the reference panel and clamp to the current window)."""
         pw = self.ref.plot
