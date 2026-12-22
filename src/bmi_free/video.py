@@ -12,7 +12,7 @@ Keypoint dataframe format
 --------------------------------------------------------------------------
 `kpt_df` is expected to have:
   - a MultiIndex on rows: (block, sn, frame_id)
-  - a MultiIndex on columns: (joint, 'x' / 'y')
+  - a MultiIndex on columns: (keypoint, 'x' / 'y')
 
 Its coordinates are assumed to have been tracked on the RAW frame after it
 was downsampled so that its width is 720px (aspect ratio preserved), i.e.
@@ -252,7 +252,7 @@ def _resolve_axes_matrix(rows, cols, df_camera):
 # Keypoints
 # ===========================================================================
 def _get_raw_keypoints(kpt_df: Optional[pd.DataFrame], block, sn, frame_id, threshold: float = 0.7) -> Optional[dict]:
-    """Pull out {joint_name: (x, y)} for one (block, sn, frame_id) row,
+    """Pull out {keypoint_name: (x, y)} for one (block, sn, frame_id) row,
     in the ORIGINAL tracked (downsampled-to-720-wide) coordinate space."""
     if kpt_df is None:
         return None
@@ -261,9 +261,9 @@ def _get_raw_keypoints(kpt_df: Optional[pd.DataFrame], block, sn, frame_id, thre
         row = kpt_df.loc[key]
     except KeyError:
         return None
-    joints = row.index.get_level_values(0).unique()
+    keypoints = row.index.get_level_values(0).unique()
     xy = {}
-    for j in joints:
+    for j in keypoints:
         try:
             x = float(row[(j, "x")])
             y = float(row[(j, "y")])
@@ -282,10 +282,10 @@ def _transform_keypoints(xy: dict, scale: float, raw_w: int, raw_h: int, angle: 
     """Rescale tracked-space keypoints to raw-frame pixels, then rotate them
     to match the rotated image."""
     out = {}
-    for joint, (x, y) in xy.items():
+    for keypoint, (x, y) in xy.items():
         rx, ry = x * scale, y * scale
         rx, ry = _rotate_point(rx, ry, raw_w, raw_h, angle)
-        out[joint] = (rx, ry)
+        out[keypoint] = (rx, ry)
     return out
 
 
@@ -293,7 +293,7 @@ def _transform_keypoints(xy: dict, scale: float, raw_w: int, raw_h: int, angle: 
 # Cropping
 # ===========================================================================
 def _bbox_from_keypoints(xy_list: Sequence[dict], margin_ratio: float = 0.3):
-    """Union bounding box (x, y, w, h) over one or more {joint: (x,y)} dicts,
+    """Union bounding box (x, y, w, h) over one or more {keypoint: (x,y)} dicts,
     expanded by `margin_ratio` and made square (side = max(w, h))."""
     xs, ys = [], []
     for xy in xy_list:
@@ -396,10 +396,10 @@ def plot_frame_grid(
         but you can't mix sn/location with frame_id on the same axis).
         The other must be a sequence of frame_id ints.
     df : optional DataFrame, index (block, sn, frame_id), columns
-        MultiIndex (joint, 'x'/'y'), in tracked (720-wide-downsampled)
+        MultiIndex (keypoint, 'x'/'y'), in tracked (720-wide-downsampled)
         coordinates. If None, no keypoints/edges are drawn and cropping
         (unless `crop` is given explicitly) is disabled.
-    edges : optional list of (joint_a, joint_b) tuples to draw as skeleton
+    edges : optional list of (keypoint_a, keypoint_b) tuples to draw as skeleton
         lines. Defaults to `import_skeleton_config()` if not given.
     df_camera : optional DataFrame with columns sn/location/rotate.
         Defaults to `import_camera_info()` if not given.
@@ -419,7 +419,7 @@ def plot_frame_grid(
         expanded outward, default 0.3.
     brighten : float or tuple, optional
         cv2.convertScaleAbs. None to disable.
-    scatter_kwargs : kwargs forwarded to ax.scatter() for joints.
+    scatter_kwargs : kwargs forwarded to ax.scatter() for keypoints.
     line_kwargs : kwargs forwarded to ax.plot() for skeleton edges.
     subplot_size : inches, per-cell size used to compute the figure size.
     titles : if True, label each cell with its (location/sn, frame_id).

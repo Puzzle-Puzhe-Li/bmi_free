@@ -3,7 +3,7 @@ import matplotlib.pyplot as plt, seaborn as sns
 # import tensorly as tl
 # from tensorly.decomposition import tucker
 # from bmi_free.plot import palette
-# from bmi_free.io import import_joints
+# from bmi_free.io import import_keypoints
 from sklearn.decomposition import PCA
 
 
@@ -11,20 +11,20 @@ from sklearn.decomposition import PCA
 #     if method == 'tucker':
 #         return _tucker_als(weights)
 
-# def show_joint_sketch(joints, conns, coords=None):
+# def show_keypoint_sketch(keypoints, conns, coords=None):
 #     """
-#     Draw a scatter plot of joint coordinates and the connections between joints.
+#     Draw a scatter plot of keypoint coordinates and the connections between keypoints.
 
 #     Parameters:
-#         joints: list of joint names (same order as coords)
-#         conn: list of joint connections, e.g. [['Head', 'Nose'], ...]
-#         coords: list of joint coordinates, e.g. [(0, 0), (0, 1), ...]
+#         keypoints: list of keypoint names (same order as coords)
+#         conn: list of keypoint connections, e.g. [['Head', 'Nose'], ...]
+#         coords: list of keypoint coordinates, e.g. [(0, 0), (0, 1), ...]
 #         point_size: scatter point size
 #         figsize: figure size; estimated from the coordinate range by default
 #         save_path: if provided, save the figure to this path
 #     """
 #     if coords is None:
-#         coords = dict(zip(joints, [
+#         coords = dict(zip(keypoints, [
 #             (-1, 1), ( 0, 1), ( 0, 2),
 #             (-1, 2), (-2, 2), (-3, 2),
 #             ( 1, 2), ( 2, 2), ( 3, 2),
@@ -41,7 +41,7 @@ from sklearn.decomposition import PCA
 
 #     # Draw skeleton connections first (bottom layer).
 #     for j1, j2 in conns:
-#         if j1 in joints and j2 in joints:
+#         if j1 in keypoints and j2 in keypoints:
 #             x1, y1 = coords[j1]
 #             x2, y2 = coords[j2]
 #             ax.plot([x1, x2], [y1, y2], color="k", linewidth=1,
@@ -50,10 +50,10 @@ from sklearn.decomposition import PCA
 #     # Draw scatter points.
 #     xs = coords_arr[:, 0]
 #     ys = coords_arr[:, 1]
-#     ax.scatter(xs, ys, c=[palette['joint'][joint] for joint in joints],
+#     ax.scatter(xs, ys, c=[palette['keypoint'][keypoint] for keypoint in keypoints],
 #                zorder=2)
 
-#     # Annotate joint names.
+#     # Annotate keypoint names.
 #     for name, (x, y) in coords.items():
 #         if name in ['Head', 'Nose', 'Neck', 'Back']:
 #             ax.annotate(name.replace('(', '\n('), 
@@ -93,12 +93,12 @@ from sklearn.decomposition import PCA
 # def _tucker_als(weights, R_freq=2, R_chan=2):
 #     W = weights.get_data()
 #     times = weights.times
-#     joints = weights.metadata['joint']
+#     keypoints = weights.metadata['keypoint']
 
-#     n_joint, n_chan, n_freq, n_time = W.shape
-#     n_sample = n_joint * n_time
+#     n_keypoint, n_chan, n_freq, n_time = W.shape
+#     n_sample = n_keypoint * n_time
  
-#     # (joint, chan, freq, time) -> (freq, chan, joint, time) -> (freq, chan, joint*time)
+#     # (keypoint, chan, freq, time) -> (freq, chan, keypoint, time) -> (freq, chan, keypoint*time)
 #     W_reordered = np.transpose(W, (2, 1, 0, 3))
 #     W_3way = W_reordered.reshape(n_freq, n_chan, n_sample)
  
@@ -119,20 +119,20 @@ from sklearn.decomposition import PCA
 #     freq_proj = np.einsum('fcs,f->cs', W_3way, freq_pc1)     # (n_chan, n_sample)
 #     freq_score_flat = freq_proj.mean(axis=0)                 # (n_sample,)
  
-#     # reshape back to (n_joint, n_time); the merge was (..., n_joint, n_time) -> (..., n_joint*n_time)
+#     # reshape back to (n_keypoint, n_time); the merge was (..., n_keypoint, n_time) -> (..., n_keypoint*n_time)
 #     # flattened in C-order, so reshaping straight back keeps the order correct
-#     chan_score = chan_score_flat.reshape(n_joint, n_time)
-#     freq_score = freq_score_flat.reshape(n_joint, n_time)
+#     chan_score = chan_score_flat.reshape(n_keypoint, n_time)
+#     freq_score = freq_score_flat.reshape(n_keypoint, n_time)
     
 #     col_idx = pd.MultiIndex.from_tuples(
-#         [(j, dim) for j in joints for dim in ['freq', 'chan']],
-#         names=['joint', 'dim'],
+#         [(j, dim) for j in keypoints for dim in ['freq', 'chan']],
+#         names=['keypoint', 'dim'],
 #     )
 
-#     # Stack to (n_joint, 2, n_time) then reshape to (n_time, n_joint*2)
+#     # Stack to (n_keypoint, 2, n_time) then reshape to (n_time, n_keypoint*2)
 #     # axis=1 interleave order matches [(j,'freq'),(j,'chan'), ...]
-#     data = np.stack([freq_score, chan_score], axis=1)  # (n_joint, 2, n_time)
-#     data = data.reshape(n_joint * 2, n_time).T          # (n_time, n_joint*2)
+#     data = np.stack([freq_score, chan_score], axis=1)  # (n_keypoint, 2, n_time)
+#     data = data.reshape(n_keypoint * 2, n_time).T          # (n_time, n_keypoint*2)
 
 #     return pd.DataFrame(data, index=times, columns=col_idx)    
  
@@ -141,19 +141,19 @@ from sklearn.decomposition import PCA
 #     times = df.index.to_numpy()
 #     n_time = len(times)
 
-#     joints = df.columns.get_level_values('joint').unique().tolist()
+#     keypoints = df.columns.get_level_values('keypoint').unique().tolist()
 
 #     fig, ax = plt.subplots(2, 5, figsize=(10, 4), sharey='all', sharex='all')
 #     ax = ax.flatten()
     
 #     if cmap is None:
-#         cmap = list(palette['joint'].values())
+#         cmap = list(palette['keypoint'].values())
     
 #     for i, t in enumerate(times):
 #         plt.axes(ax[i])
 
 #         for conn in conns:
-#             if conn[0] in joints and conn[1] in joints:
+#             if conn[0] in keypoints and conn[1] in keypoints:
 #                 ax[i].plot(
 #                     df.loc[t, (conn, 'freq')], df.loc[t, (conn, 'chan')],
 #                     color="k", linewidth=1, zorder=1, solid_capstyle="round",
@@ -171,8 +171,8 @@ from sklearn.decomposition import PCA
 # def compute_skeleton_res():
 #     df_pca_weights_list = []
 #     weights_list = []
-#     df_pc = pd.DataFrame(index=pd.MultiIndex.from_product([blocks, path['results'], joints], 
-#                                                         names=['Block', 'Group', 'Joint']), columns=['PC0', 'PC1', 'PC2'])
+#     df_pc = pd.DataFrame(index=pd.MultiIndex.from_product([blocks, path['results'], keypoints], 
+#                                                         names=['Block', 'Group', 'Keypoint']), columns=['PC0', 'PC1', 'PC2'])
 #     df_contrib = {'chan': [], 'freq': []}
 #     for p in path['results']:
 #         weights = load_weights(p, absolute=False, baseline=(None, None))
@@ -182,11 +182,11 @@ from sklearn.decomposition import PCA
 #         for block in blocks:
             
 #             W = weights[block].get_data()
-#             n_joints, n_chans, n_freqs, n_times = W.shape
+#             n_keypoints, n_chans, n_freqs, n_times = W.shape
 #             freqs = weights[block].freqs
 #             times = weights[block].times
 #             chans = weights[block].ch_names
-#             # joints = weights[block].metadata['joint'].tolist()
+#             # keypoints = weights[block].metadata['keypoint'].tolist()
 #             W = W.transpose([0, 3, 1, 2]).reshape(-1, n_chans * n_freqs * n_times)
 
 #             # Initialize PCA; n_components sets the number of retained dimensions
@@ -205,9 +205,9 @@ from sklearn.decomposition import PCA
 
 #             # Project W into the low-dimensional space if needed
 #             W_reduced = pca.transform(W)           # shape: (sample, n_components)
-#             W_reduced = W_reduced[:, :3].reshape(n_joints, -1)
-#             # df_pc.loc[(block, p.name, joints), :] = pd.DataFrame(W_reduced, index=joints, columns=[f'PC{i}' for i in range(3)])
-#             df_pc.loc[(block, p, joints), :] = W_reduced
+#             W_reduced = W_reduced[:, :3].reshape(n_keypoints, -1)
+#             # df_pc.loc[(block, p.name, keypoints), :] = pd.DataFrame(W_reduced, index=keypoints, columns=[f'PC{i}' for i in range(3)])
+#             df_pc.loc[(block, p, keypoints), :] = W_reduced
 
 #             # Plot the explained variance ratio
 #             cu_var = np.cumsum(var)
@@ -221,10 +221,10 @@ from sklearn.decomposition import PCA
 def decompose_neural_weights(weights):
     freqs = weights.freqs
     times = weights.times
-    joints = weights.metadata['joint'].tolist()
+    keypoints = weights.metadata['keypoint'].tolist()
 
     W = weights.get_data()
-    n_joints, n_chans, n_freqs, n_times = W.shape
+    n_keypoints, n_chans, n_freqs, n_times = W.shape
     W = W.transpose([0, 3, 1, 2]).reshape(-1, n_chans * n_freqs * n_times)
 
     # Initialize PCA; n_components sets the number of retained dimensions
@@ -233,6 +233,6 @@ def decompose_neural_weights(weights):
 
     # Project W into the low-dimensional space if needed
     W_reduced = pca.transform(W)           # shape: (sample, n_components)
-    W_reduced = W_reduced[:, :3].reshape(n_joints, -1)
-    df_pc = pd.DataFrame(W_reduced, index=pd.Categorical(joints, ordered=True), columns=['PC0', 'PC1', 'PC2'])    
+    W_reduced = W_reduced[:, :3].reshape(n_keypoints, -1)
+    df_pc = pd.DataFrame(W_reduced, index=pd.Categorical(keypoints, ordered=True), columns=['PC0', 'PC1', 'PC2'])    
     return df_pc

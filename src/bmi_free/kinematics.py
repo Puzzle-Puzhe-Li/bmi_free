@@ -1,13 +1,13 @@
 """
 kinematics.py
 =============
-Convert monkey 3D joint-tracking coordinates (17 keypoints) into motion
-amplitude angles for the 10 primary joints.
+Convert monkey 3D keypoint-tracking coordinates (17 keypoints) into motion
+amplitude angles for the 10 primary keypoints.
 
 Input
 -----
 df_pos : pd.DataFrame
-    Position data returned by bmi_free.io.import_joints.
+    Position data returned by bmi_free.io.import_keypoints.
     The index is time, each column is a keypoint name, and each value is an
     (N,3) ndarray.
     Keypoint names: Nose, Head, Neck,
@@ -27,7 +27,7 @@ Output columns (df_angle)
 Algorithm
 ---------
 Neck/trunk/shoulder/hip — rotation-matrix method
-    Build a local coordinate frame on each side of the joint (bone axis +
+    Build a local coordinate frame on each side of the keypoint (bone axis +
     cross-arm), compute the relative rotation matrix, and extract the Euler
     amplitude angle:
         θ = arccos((trace(R_rel) − 1) / 2)
@@ -40,7 +40,7 @@ Elbow/knee — three-point angle method (no distal cross-arm; bending only)
 Naming notes
 ------------
 Sacrum and Back are both input keypoints and always remain in df_pos.
-The output column 'Trunk' is the trunk rotation angle computed jointly from
+The output column 'Trunk' is the trunk rotation angle computed keypointly from
 Sacrum and Back; it belongs to a different level and never conflicts with any
 keypoint name.
 """
@@ -48,7 +48,7 @@ keypoint name.
 import numpy as np
 import pandas as pd
 from pathlib import Path
-from bmi_free.io import import_joints
+from bmi_free.io import import_keypoints
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -227,7 +227,7 @@ def rot_angle(R_prox: np.ndarray, R_dist: np.ndarray) -> np.ndarray:
 
 def bend_angle(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
     """
-    Three-point flexion angle (degrees): B is the joint, A proximal, C distal.
+    Three-point flexion angle (degrees): B is the keypoint, A proximal, C distal.
 
     0° = fully extended; larger values mean more bent.
 
@@ -236,7 +236,7 @@ def bend_angle(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
     A : numpy.ndarray, shape (N, 3)
         Proximal-point coordinates.
     B : numpy.ndarray, shape (N, 3)
-        Joint-point coordinates.
+        Keypoint-point coordinates.
     C : numpy.ndarray, shape (N, 3)
         Distal-point coordinates.
 
@@ -252,12 +252,12 @@ def bend_angle(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Joint angle computation
+# Keypoint angle computation
 # ─────────────────────────────────────────────────────────────────────────────
 
-def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
+def compute_keypoint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
     """
-    Take a position DataFrame and return a joint-angle DataFrame.
+    Take a position DataFrame and return a keypoint-angle DataFrame.
 
     Parameters
     ----------
@@ -268,7 +268,7 @@ def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        Joint-angle data, with joints as columns and angles (degrees) as
+        Keypoint-angle data, with keypoints as columns and angles (degrees) as
         values.
 
     Notes
@@ -345,15 +345,15 @@ def compute_joint_angles(df_pos: pd.DataFrame) -> pd.DataFrame:
 def quan_to_edf(df_angle: pd.DataFrame, output_path: str,
                   overwrite: bool = True):
     """
-    Write a joint-angle DataFrame as an EDF file.
+    Write a keypoint-angle DataFrame as an EDF file.
 
     Dependencies: mne >= 1.0, edfio (pip install mne edfio).
 
     Parameters
     ----------
     df_angle : pandas.DataFrame
-        Return value of compute_joint_angles(), with time (seconds) as the
-        index and each joint angle (degrees) as a column.
+        Return value of compute_keypoint_angles(), with time (seconds) as the
+        index and each keypoint angle (degrees) as a column.
     output_path : str
         Output .edf path.
     overwrite : bool
@@ -534,8 +534,8 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
     Parameters
     ----------
     df_pos : pandas.DataFrame
-        Position data with a two-level column index (joint, x/y/z) and time
-        (seconds) as the index. Hip joint names may be Hip(L/R).
+        Position data with a two-level column index (keypoint, x/y/z) and time
+        (seconds) as the index. Hip keypoint names may be Hip(L/R).
     fps : float, optional
         Frame rate; if None, estimated from the median frame interval of the
         index.

@@ -28,14 +28,14 @@ function varargout = plot_skeleton(mode, varargin)
 % Usage (normally called automatically by skeleton.py; no manual call needed):
 %
 %   fig = plot_skeleton('grid', V_all, edges, faces, bounds_all, titles, ...
-%                        joint_names, n_rows, n_cols, Name, Value, ...)
+%                        keypoint_names, n_rows, n_cols, Name, Value, ...)
 %
-%   plot_skeleton('animation', V_all, edges, faces, bounds, joint_names, ...
+%   plot_skeleton('animation', V_all, edges, faces, bounds, keypoint_names, ...
 %                 fps, filename, Name, Value, ...)   (no return value)
 %
 % Name-Value parameters common to both modes are documented in plot_cage():
 %   'show_floor', 'show_poles', 'show_walls', 'show_axis', 'view'
-%   (plus the skeleton drawing options color_limb, marker_joint, vert_color,
+%   (plus the skeleton drawing options color_limb, marker_keypoint, vert_color,
 %    vert_size, line_width, leg_ratio, face_color, face_alpha, edge_color)
 
 switch mode
@@ -55,7 +55,7 @@ end
 %  Two top-level functions: grid (including single frame) / animation
 %% ============================================================
 
-function fig = plot_skeleton_grid(V_all, edges, faces, bounds_all, titles, joint_names, n_rows, n_cols, opts)
+function fig = plot_skeleton_grid(V_all, edges, faces, bounds_all, titles, keypoint_names, n_rows, n_cols, opts)
 %PLOT_SKELETON_GRID single-frame / multi-frame grid plotting (tiledlayout subplots)
 %
 % Single-frame case: pass V_all as [1 x N x 3] with n_rows=n_cols=1; internally
@@ -63,14 +63,14 @@ function fig = plot_skeleton_grid(V_all, edges, faces, bounds_all, titles, joint
 % with exactly one subplot and no tiledlayout.
 %
 % Inputs (all indices are 1-based; the Python side has already converted from 0-based):
-%   V_all      : T x N x 3 double, per-frame joint coordinates (T=1 means a single frame)
+%   V_all      : T x N x 3 double, per-frame keypoint coordinates (T=1 means a single frame)
 %   edges      : M x 2 double, line vertex indices; pass [] when there are no lines
 %   faces      : F x 3 double, triangular face vertex indices (auto-detected from edges); pass [] when none
 %   bounds_all : T x 6 double, each frame's [xmin xmax ymin ymax zmin zmax];
 %                [] uses plot_cage's default cage range for every frame
 %   titles     : 1 x T cell, title for each subplot; {} adds no titles
-%   joint_names: 1 x N cell of char, joint names (one per column of V_all);
-%                used to classify midline/left/right joints and limbs by name
+%   keypoint_names: 1 x N cell of char, keypoint names (one per column of V_all);
+%                used to classify midline/left/right keypoints and limbs by name
 %   n_rows, n_cols : grid row/column count (usually 1, 1 when T=1; tiledlayout only
 %                    uses the first T cells from nexttile, extra cells are left blank)
 %
@@ -82,8 +82,8 @@ function fig = plot_skeleton_grid(V_all, edges, faces, bounds_all, titles, joint
 %   show_axis   : logical, whether to show the axis frame, default true
 %   view        : 1 x 2 [az, el]; [] uses plot_cage's default view
 %   color_limb  : logical, color left/right limbs blue/red, default false
-%   marker_joint: logical, distinct markers for midline/left/right joints
-%   vert_color  : N x 3 joint RGB ([] = black); vert_size : joint marker size
+%   marker_keypoint: logical, distinct markers for midline/left/right keypoints
+%   vert_color  : N x 3 keypoint RGB ([] = black); vert_size : keypoint marker size
 %   line_width  : edge line width; leg_ratio : leg-edge width multiplier
 %   face_color / face_alpha / edge_color : triangular-face appearance
 %
@@ -96,7 +96,7 @@ arguments
     faces (:,3) double = zeros(0,3)
     bounds_all (:,6) double = zeros(0,6)
     titles (1,:) cell = {}
-    joint_names (1,:) cell = {}
+    keypoint_names (1,:) cell = {}
     n_rows (1,1) double {mustBePositive, mustBeInteger} = 1
     n_cols (1,1) double {mustBePositive, mustBeInteger} = 1
     opts struct = struct
@@ -116,7 +116,7 @@ for k = 1:n
     ax = ax_list{k};
     V = squeeze(V_all(k, :, :));
     if isvector(V)
-        V = reshape(V, [], 3);  % squeeze may collapse to a row/column vector when there is only 1 joint; fix the shape
+        V = reshape(V, [], 3);  % squeeze may collapse to a row/column vector when there is only 1 keypoint; fix the shape
     end
 
     if ~isempty(bounds_all)
@@ -128,7 +128,7 @@ for k = 1:n
 
     plot_cage(ax, opts);
     camzoom(ax, 1.3);
-    plot_skeleton_core(ax, V, edges, faces, joint_names, opts);
+    plot_skeleton_core(ax, V, edges, faces, keypoint_names, opts);
 
     if ~isempty(titles) && k <= numel(titles) && ~isempty(titles{k})
         title(ax, titles{k}, 'Interpreter', 'none');
@@ -138,7 +138,7 @@ end
 end
 
 
-function plot_skeleton_animation(V_all, edges, faces, bounds, joint_names, fps, filename, opts)
+function plot_skeleton_animation(V_all, edges, faces, bounds, keypoint_names, fps, filename, opts)
 %PLOT_SKELETON_ANIMATION generate a skeleton animation video
 %
 % Build the scene only once (one plot_cage + one plot_skeleton_core to get the
@@ -147,18 +147,18 @@ function plot_skeleton_animation(V_all, edges, faces, bounds, joint_names, fps, 
 % the whole animation needs only one MATLAB Engine call.
 %
 % Inputs (all indices are 1-based; the Python side has already converted from 0-based):
-%   V_all      : T x N x 3 double, per-frame joint coordinates
+%   V_all      : T x N x 3 double, per-frame keypoint coordinates
 %   edges      : M x 2 double, line indices; pass [] when none
 %   faces      : F x 3 double, triangular face indices; pass [] when none
 %   bounds     : 1 x 6 double, axis range (fixed during the animation); [] uses the default
-%   joint_names: 1 x N cell of char, joint names (one per column of V_all);
-%                used to classify midline/left/right joints and limbs by name
+%   keypoint_names: 1 x N cell of char, keypoint names (one per column of V_all);
+%                used to classify midline/left/right keypoints and limbs by name
 %   fps        : frame rate, default 30
 %   filename   : output mp4 file path, default 'animation.mp4'
 %
 % Name-Value parameters (same as plot_skeleton_grid):
 %   visible, show_floor, show_poles, show_walls, show_axis, view,
-%   color_limb, marker_joint, vert_color, vert_size, line_width,
+%   color_limb, marker_keypoint, vert_color, vert_size, line_width,
 %   leg_ratio, face_color, face_alpha, edge_color
 
 arguments
@@ -166,7 +166,7 @@ arguments
     edges (:,2) double = zeros(0,2)
     faces (:,3) double = zeros(0,3)
     bounds (1,:) double = []
-    joint_names (1,:) cell = {}
+    keypoint_names (1,:) cell = {}
     fps (1,1) double {mustBePositive} = 30
     filename (1,:) char = 'animation.mp4'
     opts.visible (1,1) logical = true
@@ -178,7 +178,7 @@ arguments
     opts.vert_color (:,3) double = zeros(0,3)
     opts.vert_size (1,1) double = 20
     opts.color_limb (1,1) logical = false
-    opts.marker_joint (1,1) logical = false
+    opts.marker_keypoint (1,1) logical = false
     opts.line_width (1,1) double = 1
     opts.leg_ratio (1,1) double = 3
     opts.face_color = 'w'
@@ -198,7 +198,7 @@ opts.bound = bounds;
 plot_cage(ax, opts);
 
 V0 = squeeze(V_all(1, :, :));
-[hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V0, edges, faces, joint_names, opts);
+[hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V0, edges, faces, keypoint_names, opts);
 
 for frame = 1:numFrames
     V = squeeze(V_all(frame, :, :));
@@ -350,10 +350,10 @@ surf(X, Y, Z, 'FaceColor', 'none', 'EdgeColor', [.8, .8, .8]);
 end
 
 
-function [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces, joint_names, opts)
+function [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces, keypoint_names, opts)
 %PLOT_SKELETON_CORE draw the skeleton body (points + lines + triangular faces) on the given axes
 %
-%   [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces, joint_names, opts)
+%   [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces, keypoint_names, opts)
 %
 % Shared by plot_skeleton_grid (called once per subplot) and
 % plot_skeleton_animation (called once, then updates the returned handles in the loop).
@@ -363,11 +363,11 @@ function [hVerts, hEdges, hFaces] = plot_skeleton_core(ax, V, edges, faces, join
 %   V           : N x 3 vertex coordinate matrix
 %   edges       : M x 2 line vertex index matrix; pass [] when none
 %   faces       : F x 3 triangular face vertex index matrix; pass [] when none
-%   joint_names : 1 x N cell of char, joint names (one per column of V); used to
-%                 classify midline / left / right joints and limbs by name
+%   keypoint_names : 1 x N cell of char, keypoint names (one per column of V); used to
+%                 classify midline / left / right keypoints and limbs by name
 %
 % Output (graphics object handles, updated in the animation loop):
-%   hVerts : vertex scatter3 handle (a 1x3 cell when marker_joint is enabled)
+%   hVerts : vertex scatter3 handle (a 1x3 cell when marker_keypoint is enabled)
 %   hEdges : line plot3 handle array (empty gobjects array when there are no edges)
 %   hFaces : triangular face patch handle ([] when there are no faces)
 
@@ -376,22 +376,22 @@ arguments
     V (:,3) double
     edges (:,2) double = zeros(0,2)
     faces (:,3) double = zeros(0,3)
-    joint_names (1,:) cell = {}
+    keypoint_names (1,:) cell = {}
     opts struct = struct
 end
 
 axes(ax); hold(ax, 'on');
 
-if isempty(joint_names)
-    joint_names = arrayfun(@(k) sprintf('J%d', k), 1:size(V, 1), 'UniformOutput', false);
+if isempty(keypoint_names)
+    keypoint_names = arrayfun(@(k) sprintf('J%d', k), 1:size(V, 1), 'UniformOutput', false);
 end
-[left_idx, right_idx, mid_idx] = classify_joints(joint_names);
-leg_idx = find(contains(joint_names, 'Hip') | contains(joint_names, 'Knee') | contains(joint_names, 'Ankle'));
+[left_idx, right_idx, mid_idx] = classify_keypoints(keypoint_names);
+leg_idx = find(contains(keypoint_names, 'Hip') | contains(keypoint_names, 'Knee') | contains(keypoint_names, 'Ankle'));
 
 c = get(opts, 'vert_color', []);
 if isempty(c), c = zeros(size(V, 1), 3); end
 
-if get(opts, 'marker_joint', false)
+if get(opts, 'marker_keypoint', false)
     hVerts1 = scatter3(ax, V(mid_idx,1), V(mid_idx,2), V(mid_idx,3), get(opts, 'vert_size', 10), c(mid_idx, :), 'filled', 'd');
     hVerts2 = scatter3(ax, V(left_idx,1), V(left_idx,2), V(left_idx,3), get(opts, 'vert_size', 30), c(left_idx, :), 'filled', '<');
     hVerts3 = scatter3(ax, V(right_idx,1), V(right_idx,2), V(right_idx,3), get(opts, 'vert_size', 30), c(right_idx, :), 'filled', '>');
@@ -436,12 +436,12 @@ end
 end
 
 
-function [left_idx, right_idx, mid_idx] = classify_joints(joint_names)
-%CLASSIFY_JOINTS split joint indices into left / right / midline by name suffix.
-%   Joints ending with "(L)" / "(R)" are left / right; the rest are midline.
-left_idx = find(contains(joint_names, '(L)'));
-right_idx = find(contains(joint_names, '(R)'));
-mid_idx = find(~(contains(joint_names, '(L)') | contains(joint_names, '(R)')));
+function [left_idx, right_idx, mid_idx] = classify_keypoints(keypoint_names)
+%CLASSIFY_KEYPOINTS split keypoint indices into left / right / midline by name suffix.
+%   Keypoints ending with "(L)" / "(R)" are left / right; the rest are midline.
+left_idx = find(contains(keypoint_names, '(L)'));
+right_idx = find(contains(keypoint_names, '(R)'));
+mid_idx = find(~(contains(keypoint_names, '(L)') | contains(keypoint_names, '(R)')));
 end
 
 

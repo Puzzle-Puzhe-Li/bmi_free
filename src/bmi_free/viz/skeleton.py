@@ -25,16 +25,16 @@ Dependencies:
 Input conventions:
     coor : pd.DataFrame
         - index : time (frame number or timestamp)
-        - columns : pd.MultiIndex, level-0 = joint name, level-1 = dim
+        - columns : pd.MultiIndex, level-0 = keypoint name, level-1 = dim
           ('x','y','z' or other names)
         - the first 3 dims are taken as spatial coordinates (the dims are not
           required to be named xyz)
 
 The skeleton connectivity (bones) is read by import_skeleton_config(); the
 surface faces (translucent body plates) are read by import_skeleton_faces()
-as an explicit, ordered triangle table. Both degrade gracefully when a joint
+as an explicit, ordered triangle table. Both degrade gracefully when a keypoint
 is missing: an edge/bridge is dropped or re-wired and a face referencing a
-missing joint is dropped.
+missing keypoint is dropped.
 
 The indices argument of plot_skeleton_grid determines the drawing form
 (corresponding to "matrix dimensionality"):
@@ -76,35 +76,35 @@ from bmi_free.io import import_skeleton_config, import_skeleton_faces
 
 def _coor_row_to_V(row):
     """
-    Convert a single row of coor into an [N_joint, 3] numpy array.
+    Convert a single row of coor into an [N_keypoint, 3] numpy array.
 
-    Take the first 3 dims of each joint as spatial coordinates, regardless of
+    Take the first 3 dims of each keypoint as spatial coordinates, regardless of
     dim names.
 
     Parameters
     ----------
     row : pandas.Series or pandas.DataFrame
         Single- or multi-row coordinate data, with MultiIndex columns
-        (joint, dim).
+        (keypoint, dim).
 
     Returns
     -------
-    numpy.ndarray, shape (N_joint, 3)
-        Joint spatial-coordinate array.
+    numpy.ndarray, shape (N_keypoint, 3)
+        Keypoint spatial-coordinate array.
     """
     if isinstance(row, pd.DataFrame):
         return row.values[:, :3].astype(float)    
     
-    joints = row.index.get_level_values(0).unique()
+    keypoints = row.index.get_level_values(0).unique()
     coords = []
-    for joint in joints:
-        vals = row[joint].values
+    for keypoint in keypoints:
+        vals = row[keypoint].values
         coords.append(vals[:3].astype(float))
-    return np.stack(coords, axis=0)  # [N_joint, 3]
+    return np.stack(coords, axis=0)  # [N_keypoint, 3]
 
-def _row_joints(row):
+def _row_keypoints(row):
     """
-    Extract the joint-name list from a coor row.
+    Extract the keypoint-name list from a coor row.
 
     Parameters
     ----------
@@ -114,18 +114,18 @@ def _row_joints(row):
     Returns
     -------
     list of str
-        Joint-name list.
+        Keypoint-name list.
     """
     if isinstance(row, pd.DataFrame):
         return row.index.tolist()
     return row.index.get_level_values(0).unique().tolist()
 
-def _names_to_indices(name_pairs, joints, bridge_missing=True, k=None, verbose=False):
+def _names_to_indices(name_pairs, keypoints, bridge_missing=True, k=None, verbose=False):
     """
-    Convert a joint-name tuple list into a 0-based integer index matrix.
+    Convert a keypoint-name tuple list into a 0-based integer index matrix.
 
-    An entry is skipped if any of its joints is not in `joints`. When
-    `bridge_missing` is True and the entries are 2-node edges, a missing joint
+    An entry is skipped if any of its keypoints is not in `keypoints`. When
+    `bridge_missing` is True and the entries are 2-node edges, a missing keypoint
     of degree 2 (a pass-through in a chain, e.g. an elbow between shoulder and
     wrist) is "collapsed": its two surviving neighbours are bridged so the
     chain does not break into two disconnected stubs.
@@ -133,12 +133,12 @@ def _names_to_indices(name_pairs, joints, bridge_missing=True, k=None, verbose=F
     Parameters
     ----------
     name_pairs : list of list of str
-        Joint-name tuple list, e.g. [['Shoulder', 'Elbow'], ...] for edges or
+        Keypoint-name tuple list, e.g. [['Shoulder', 'Elbow'], ...] for edges or
         [['Nose', 'Head', 'Neck'], ...] for faces.
-    joints : list of str
-        The full joint-name list actually present in the data.
+    keypoints : list of str
+        The full keypoint-name list actually present in the data.
     bridge_missing : bool
-        If True, bridge degree-2 missing joints (only for 2-node edges).
+        If True, bridge degree-2 missing keypoints (only for 2-node edges).
     k : int or None
         Expected tuple length (2 for edges, 3 for faces). Used to shape the
         empty result when `name_pairs` is empty; None infers it from the
@@ -151,18 +151,18 @@ def _names_to_indices(name_pairs, joints, bridge_missing=True, k=None, verbose=F
     numpy.ndarray, shape (M, k)
         Integer index matrix; M ≤ len(name_pairs).
     """
-    joint_index = {name: i for i, name in enumerate(joints)}
-    present = set(joints)
+    keypoint_index = {name: i for i, name in enumerate(keypoints)}
+    present = set(keypoints)
     result = []
     for pair in name_pairs:
-        missing = [n for n in pair if n not in joint_index]
+        missing = [n for n in pair if n not in keypoint_index]
         if missing:
             if verbose:
-                print(f"skipping {pair}, missing joint: {missing}")
+                print(f"skipping {pair}, missing keypoint: {missing}")
         else:
-            result.append([joint_index[n] for n in pair])
+            result.append([keypoint_index[n] for n in pair])
 
-    # Bridge degree-2 missing joints in a chain (only meaningful for 2-node edges).
+    # Bridge degree-2 missing keypoints in a chain (only meaningful for 2-node edges).
     if bridge_missing and name_pairs and len(name_pairs[0]) == 2:
         neighbors = {}
         for a, b in name_pairs:
@@ -170,15 +170,15 @@ def _names_to_indices(name_pairs, joints, bridge_missing=True, k=None, verbose=F
             neighbors.setdefault(b, set()).add(a)
         existing = {tuple(sorted((a, b))) for a, b in name_pairs
                     if a in present and b in present}
-        for joint, nbrs in neighbors.items():
-            if joint in present or len(nbrs) != 2:
+        for keypoint, nbrs in neighbors.items():
+            if keypoint in present or len(nbrs) != 2:
                 continue
             a, b = sorted(nbrs)
             if a in present and b in present and (a, b) not in existing:
-                result.append([joint_index[a], joint_index[b]])
+                result.append([keypoint_index[a], keypoint_index[b]])
                 existing.add((a, b))
                 if verbose:
-                    print(f"bridging {a}-{b} (missing joint: {joint})")
+                    print(f"bridging {a}-{b} (missing keypoint: {keypoint})")
 
     if not result:
         if k is None:
@@ -225,7 +225,7 @@ def _compute_bounds(Vs):
     Parameters
     ----------
     Vs : list of numpy.ndarray
-        Vertex array for each frame, each of shape (N_joint, 3).
+        Vertex array for each frame, each of shape (N_keypoint, 3).
 
     Returns
     -------
@@ -249,7 +249,7 @@ def _compute_bounds(Vs):
     return per_bounds, global_bounds
 
 
-def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
+def _parse_bounds(bounds, Vs, bound_scale='*1.1', keypoints=None):
     """
     Parse the bounds argument and return the unified
     [xmin, xmax, ymin, ymax, zmin, zmax] format.
@@ -259,19 +259,19 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
     bounds : str | list
         - 'auto' : compute the range automatically from the data
         - 'cage' : use the fixed cage range [[0,70], [0,100], [0,100]]
-        - '{joint}_center' : centered on the given joint (its mean position
+        - '{keypoint}_center' : centered on the given keypoint (its mean position
                              across all frames), expanding each axis outward;
-                             at scale=1.0 it exactly encloses all joints of
+                             at scale=1.0 it exactly encloses all keypoints of
                              all frames, e.g. 'Sacrum_center'.
         - [[xmin,xmax], [ymin,ymax], [zmin,zmax]] : 3x2 matrix
         - [min, max] : 1x2 matrix, shared by all three axes
-    Vs : list of [N_joint, 3]
+    Vs : list of [N_keypoint, 3]
         Vertex data for all frames.
     bound_scale : str
         Range-scaling expression, e.g. '+5', '-5', '*1.5'.
-    joints : list[str] | None
-        Joint-name list, one-to-one with the row order of each frame in Vs;
-        required when using '{joint}_center' syntax.
+    keypoints : list[str] | None
+        Keypoint-name list, one-to-one with the row order of each frame in Vs;
+        required when using '{keypoint}_center' syntax.
 
     Returns
     -------
@@ -288,23 +288,23 @@ def _parse_bounds(bounds, Vs, bound_scale='*1.1', joints=None):
         elif bounds == 'cage':
             raw_bounds = [0, 70, 0, 100, 0, 100]
         elif bounds.endswith('_center'):
-            joint_name = bounds[:-len('_center')]
-            if joints is None:
+            keypoint_name = bounds[:-len('_center')]
+            if keypoints is None:
                 raise ValueError(
-                    f"a joints list is required when using the '{{joint}}_center' syntax like '{bounds}'"
+                    f"a keypoints list is required when using the '{{keypoint}}_center' syntax like '{bounds}'"
                 )
-            if joint_name not in joints:
-                raise ValueError(f"joint {joint_name!r} not found; available: {joints}")
-            j_idx = joints.index(joint_name)
+            if keypoint_name not in keypoints:
+                raise ValueError(f"keypoint {keypoint_name!r} not found; available: {keypoints}")
+            j_idx = keypoints.index(keypoint_name)
 
             all_V = np.vstack(Vs) if Vs else None
             if all_V is None or len(all_V) == 0:
                 raise ValueError(f"no data available to compute '{bounds}'")
 
-            # Use the joint's average position across all frames as the center
+            # Use the keypoint's average position across all frames as the center
             # (for a single frame, this is simply its own position)
             center_pos = np.mean([V[j_idx] for V in Vs], axis=0)
-            # The maximum absolute offset of every point (all frames, all joints)
+            # The maximum absolute offset of every point (all frames, all keypoints)
             # from this center along each axis, so scale=1.0 exactly encloses
             # all points on all three axes
             half_range = np.max(np.abs(all_V - center_pos), axis=0)
@@ -585,7 +585,7 @@ def plot_skeleton_grid(
     ----------
     coor : pandas.DataFrame
         Skeleton coordinate table; index = frame (row),
-        columns = MultiIndex(joint, dim).
+        columns = MultiIndex(keypoint, dim).
     indices : int, label, list, list[list], or None
         Determines the drawing form:
         - single int / label            : single frame (one subplot)
@@ -600,12 +600,12 @@ def plot_skeleton_grid(
         grid shape is determined by the nested structure).
     edges : list or None
         Skeleton bone connections; None auto-calls
-        import_skeleton_config(). A missing degree-2 joint is bridged
+        import_skeleton_config(). A missing degree-2 keypoint is bridged
         (e.g. shoulder-wrist when the elbow is absent).
     faces : list or None
-        Surface face table (ordered triangles, one per [joint_a, joint_b,
-        joint_c]); None auto-calls import_skeleton_faces(). A face that
-        references a missing joint is dropped.
+        Surface face table (ordered triangles, one per [keypoint_a, keypoint_b,
+        keypoint_c]); None auto-calls import_skeleton_faces(). A face that
+        references a missing keypoint is dropped.
     titles : list of str or None or False
         Title list for each subplot, length must match the number of frames;
         None uses frame index values as titles for multi-frame and no title
@@ -638,9 +638,9 @@ def plot_skeleton_grid(
         Extra arguments forwarded to the MATLAB plot_skeleton entry point.
         Common drawing options (valid in both grid and animation modes):
         color_limb (bool): color left/right limbs blue/red, default False;
-        marker_joint (bool): use distinct markers for midline/left/right
-        joints, default False; vert_color (Nx3 or single RGB): joint color;
-        vert_size (float): joint marker size; line_width (float): edge line
+        marker_keypoint (bool): use distinct markers for midline/left/right
+        keypoints, default False; vert_color (Nx3 or single RGB): keypoint color;
+        vert_size (float): keypoint marker size; line_width (float): edge line
         width; leg_ratio (float): multiplier applied to leg-edge width;
         face_color / face_alpha / edge_color: triangle-face appearance;
         show_floor / show_poles / show_walls / show_axis / visible / view.
@@ -666,7 +666,7 @@ def plot_skeleton_grid(
         faces = import_skeleton_faces()
 
     if isinstance(coor, pd.DataFrame) and not isinstance(coor.columns, pd.MultiIndex):
-        # coor is itself a single frame of joint coordinates (index=joint, columns=dim), e.g. df_pc[block]
+        # coor is itself a single frame of keypoint coordinates (index=keypoint, columns=dim), e.g. df_pc[block]
         rows, labels, n_rows, n_cols, is_single = [coor], [None], 1, 1, True
     else:
         rows, labels, n_rows, n_cols, is_single = _normalize_frame_selection(coor, indices, shape)
@@ -683,14 +683,14 @@ def plot_skeleton_grid(
     elif len(titles) < n:
         raise ValueError(f"titles length ({len(titles)}) is less than the number of frames ({n}).")
 
-    joints = _row_joints(rows[0])
-    edge_idx = _names_to_indices(edges, joints)
-    tri_idx = _names_to_indices(faces, joints, bridge_missing=False, k=3)
+    keypoints = _row_keypoints(rows[0])
+    edge_idx = _names_to_indices(edges, keypoints)
+    tri_idx = _names_to_indices(faces, keypoints, bridge_missing=False, k=3)
 
     Vs = [_coor_row_to_V(row) for row in rows]
 
     if isinstance(bounds, str) or isinstance(bounds, (list, tuple, np.ndarray)):
-        global_bounds = _parse_bounds(bounds, Vs, bound_scale, joints=joints)
+        global_bounds = _parse_bounds(bounds, Vs, bound_scale, keypoints=keypoints)
     else:
         _, global_bounds = _compute_bounds(Vs)
         global_bounds = _pad_bounds(global_bounds)
@@ -707,7 +707,7 @@ def plot_skeleton_grid(
     bounds_all_m = matlab.double(np.array(bounds_list).tolist())
 
     fig_handle = eng.plot_skeleton(
-        "grid", V_all_m, edges_m, faces_m, bounds_all_m, titles, joints,
+        "grid", V_all_m, edges_m, faces_m, bounds_all_m, titles, keypoints,
         float(n_rows), float(n_cols),
         kwargs,
         nargout=1,
@@ -762,10 +762,10 @@ def plot_skeleton_animation(
         e.g. coor.iloc[2400:2700]).
     edges : list or None
         Skeleton bone connections; None auto-calls
-        import_skeleton_config(). A missing degree-2 joint is bridged.
+        import_skeleton_config(). A missing degree-2 keypoint is bridged.
     faces : list or None
         Surface face table (ordered triangles); None auto-calls
-        import_skeleton_faces(). A face referencing a missing joint is
+        import_skeleton_faces(). A face referencing a missing keypoint is
         dropped.
     fps : int
         Frame rate, default 30.
@@ -802,14 +802,14 @@ def plot_skeleton_animation(
     if faces is None:
         faces = import_skeleton_faces()
 
-    joints = coor.iloc[0].index.get_level_values(0).unique().tolist()
-    edge_idx = _names_to_indices(edges, joints)
-    tri_idx = _names_to_indices(faces, joints, bridge_missing=False, k=3)
+    keypoints = coor.iloc[0].index.get_level_values(0).unique().tolist()
+    edge_idx = _names_to_indices(edges, keypoints)
+    tri_idx = _names_to_indices(faces, keypoints, bridge_missing=False, k=3)
 
     Vs = [_coor_row_to_V(coor.iloc[i]) for i in range(len(coor))]
 
     if isinstance(bounds, str) or isinstance(bounds, (list, tuple, np.ndarray)):
-        parsed_bounds = _parse_bounds(bounds, Vs, bound_scale, joints=joints)
+        parsed_bounds = _parse_bounds(bounds, Vs, bound_scale, keypoints=keypoints)
     else:
         _, parsed_bounds = _compute_bounds(Vs)
         parsed_bounds = _pad_bounds(parsed_bounds)
@@ -830,7 +830,7 @@ def plot_skeleton_animation(
         extra += [k, v]    
 
     eng.plot_skeleton(
-        "animation", V_all_m, edges_m, faces_m, bounds_m, joints, float(fps), filename,
+        "animation", V_all_m, edges_m, faces_m, bounds_m, keypoints, float(fps), filename,
         "visible", bool(visible),
         "show_floor", bool(show_floor),
         "show_poles", bool(show_poles),
@@ -846,22 +846,22 @@ def plot_skeleton_animation(
 
 def compute_rdm(df: pd.DataFrame) -> np.ndarray:
     """
-    df: index is the 17 joint names (e.g. Nose, Head, Neck...), columns are
+    df: index is the 17 keypoint names (e.g. Nose, Head, Neck...), columns are
     coordinates (PC0, PC1, PC2... any dimension).
     Returns: condensed RDM vector (length = 17*16/2 = 136).
     """
     if len(df) != 17:
-        raise ValueError(f"expected 17 joints, but got {len(df)}")
+        raise ValueError(f"expected 17 keypoints, but got {len(df)}")
     return pdist(df.to_numpy(dtype=float), metric='euclidean')
 
 
 def compute_rsa_similarity(df1: pd.DataFrame, df2: pd.DataFrame, method='spearman') -> dict:
     """
     Compute the RSA similarity between two skeletons (df1, df2).
-    df1 and df2 must have the same index (joint-name) order, but the number
+    df1 and df2 must have the same index (keypoint-name) order, but the number
     of columns may differ (dimensions need not match).
     """
-    # Align the joint order on both sides (reorder df2 to match df1's order)
+    # Align the keypoint order on both sides (reorder df2 to match df1's order)
     df2 = df2.loc[df1.index]
 
     rdm1 = compute_rdm(df1)
@@ -875,12 +875,12 @@ def compute_rsa_similarity(df1: pd.DataFrame, df2: pd.DataFrame, method='spearma
 
 def get_triangular_faces(edges):
     """
-    Derive all triangular faces (3 joints pairwise connected) from skeleton
+    Derive all triangular faces (3 keypoints pairwise connected) from skeleton
     edges. These triangles are treated as "faces" on the body, used to detect
     whether other edges pass through them.
 
     edges: edge table in [[a, b], [b, c], ...] form
-    Returns: list of (joint_a, joint_b, joint_c) triples.
+    Returns: list of (keypoint_a, keypoint_b, keypoint_c) triples.
     """
     G = nx.Graph()
     G.add_edges_from(edges)
@@ -932,7 +932,7 @@ def compute_crossings(df, edges=None, epsilon=1e-8, return_details=False):
     edge of the skeleton passes through, along with the specific triangles and
     intersection points.
 
-    df: index is joint names (Nose, Head...), columns are coordinates
+    df: index is keypoint names (Nose, Head...), columns are coordinates
         (3 dimensions required)
     edges: edge table; default uses import_skeleton_config()
 
@@ -947,11 +947,11 @@ def compute_crossings(df, edges=None, epsilon=1e-8, return_details=False):
 
     summary = {}
     details = {}
-    joints = df.index.to_list()
+    keypoints = df.index.to_list()
 
     for a_name, b_name in edges:
         # if a_name in df.index and b_name in df.index:
-        if not {a_name, b_name} <= set(joints):
+        if not {a_name, b_name} <= set(keypoints):
             continue
         
         p0 = df.loc[a_name].to_numpy(dtype=float)
@@ -963,7 +963,7 @@ def compute_crossings(df, edges=None, epsilon=1e-8, return_details=False):
             # skip when the edge shares a vertex with the face (they are inherently connected, not a "crossing")
             if a_name in face or b_name in face:
                 continue
-            if not set(face) <= set(joints):
+            if not set(face) <= set(keypoints):
                 
                 continue
 
@@ -990,7 +990,7 @@ def compute_skeleton_prop(df_pc, rdm_r=True, df_pc_vel=None, **kwargs):
     Parameters
     ----------
     df_pc : pandas.DataFrame
-        Skeleton principal-component coordinates; index is joint names,
+        Skeleton principal-component coordinates; index is keypoint names,
         columns are PC dimensions.
     rdm_r : bool
         If True, compute the RDM correlation coefficient with velocity PCs.

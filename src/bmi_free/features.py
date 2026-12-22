@@ -679,7 +679,7 @@ def select_features(features):
     
     return selection
 
-def select_coors(block, joint, times, query=None, involvement=None):
+def select_coors(block, keypoint, times, query=None, involvement=None):
     """
     Select valid coordinate frames based on missing annotations and
     involvement annotations.
@@ -688,8 +688,8 @@ def select_coors(block, joint, times, query=None, involvement=None):
     ----------
     block : str
         Block identifier.
-    joint : str
-        Joint name.
+    keypoint : str
+        Keypoint name.
     times : numpy.ndarray
         Array of frame timestamps.
     query : str, optional
@@ -705,7 +705,7 @@ def select_coors(block, joint, times, query=None, involvement=None):
     
     df_miss = import_miss(block, query=query, manual=False)
 
-    df_miss = df_miss[df_miss['Joint'] == joint]
+    df_miss = df_miss[df_miss['Joint'] == keypoint]
 
     annot_onset = df_miss['Onset'].to_numpy(dtype=float)
     annot_end = annot_onset + df_miss['Duration'].to_numpy(dtype=float)

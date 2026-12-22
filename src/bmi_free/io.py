@@ -409,7 +409,7 @@ def import_config_skeleton_file():
     Returns
     -------
     dict
-        Skeleton configuration dict, containing keys such as 'joints' and 'skeleton'.
+        Skeleton configuration dict, containing keys such as 'keypoints' and 'skeleton'.
     """
     from yaml import safe_load
     path_yaml = path['config'] / "config_skeleton.yaml"
@@ -417,9 +417,9 @@ def import_config_skeleton_file():
         config = safe_load(f)    
         return config
     
-def import_joints(categories=True, key='joints'):
+def import_keypoints(categories=True, key='keypoints'):
     """
-    Import the joint name list.
+    Import the keypoint name list.
 
     Parameters
     ----------
@@ -432,14 +432,14 @@ def import_joints(categories=True, key='joints'):
     Returns
     -------
     pandas.Categorical or list
-        List of joint names.
+        List of keypoint names.
     """
     config = import_config_skeleton_file()
-    joints = config[key]
+    keypoints = config[key]
     if categories:
-        joints = pd.Categorical(joints, categories=joints, ordered=True)
+        keypoints = pd.Categorical(keypoints, categories=keypoints, ordered=True)
     
-    return joints
+    return keypoints
 
 def import_skeleton_config():
     """
@@ -448,7 +448,7 @@ def import_skeleton_config():
     Returns
     -------
     list of list
-        Skeleton connections, each element being [joint_a, joint_b].
+        Skeleton connections, each element being [keypoint_a, keypoint_b].
     """
     config = import_config_skeleton_file()
     edges = config['skeleton']
@@ -461,9 +461,9 @@ def import_skeleton_faces():
     Returns
     -------
     list of list
-        Surface faces, each element being [joint_a, joint_b, joint_c] in the
+        Surface faces, each element being [keypoint_a, keypoint_b, keypoint_c] in the
         order they should be triangulated. Entries referencing a missing
-        joint are dropped by the consumer.
+        keypoint are dropped by the consumer.
     """
     config = import_config_skeleton_file()
     faces = config.get('faces', [])
@@ -617,7 +617,7 @@ def import_miss(block, monkey=None, query=None, pad=0, manual=True):
     manual : bool
         If True (default), read the manually annotated bad-segment table
         (annots_{block}_bad_miss_manual.csv), where each bad segment applies
-        to all joints; if False, read the per-joint annotated xlsx table.
+        to all keypoints; if False, read the per-keypoint annotated xlsx table.
 
     Returns
     -------
@@ -639,7 +639,7 @@ def import_miss(block, monkey=None, query=None, pad=0, manual=True):
     return df
 
 
-def import_miss_annots(block, joint=None, query=None, description='bad_miss', orig_time=None):
+def import_miss_annots(block, keypoint=None, query=None, description='bad_miss', orig_time=None):
     """
     Convert the missing-annotation table into an MNE Annotations object.
 
@@ -647,8 +647,8 @@ def import_miss_annots(block, joint=None, query=None, description='bad_miss', or
     ----------
     block : str
         Block identifier.
-    joint : str, optional
-        If provided, load only the missing segments of this joint.
+    keypoint : str, optional
+        If provided, load only the missing segments of this keypoint.
     query : str, optional
         Filter query expression.
     description : str
@@ -659,14 +659,14 @@ def import_miss_annots(block, joint=None, query=None, description='bad_miss', or
     Returns
     -------
     mne.Annotations
-        Missing-annotation object, with ch_names as the joint names.
+        Missing-annotation object, with ch_names as the keypoint names.
     """
     import mne
 
     df = import_miss(block, query=query)
-    if joint is not None:
+    if keypoint is not None:
         if 'Joint' in df.columns:
-            df = df[df['Joint'] == joint].copy()
+            df = df[df['Joint'] == keypoint].copy()
 
     if df.empty:
         return mne.Annotations(onset=[], duration=[], description=[])
@@ -808,7 +808,7 @@ def import_pos(block, monkey=None, postfix=""):
     Returns
     -------
     pandas.DataFrame
-        Position data with a two-level column index (joint, dim).
+        Position data with a two-level column index (keypoint, dim).
     """
     block_str = _block_str(block, monkey)
     pos_file = path['movement'] / 'recon' / f'pos_{block_str}{postfix}.csv'
@@ -832,7 +832,7 @@ def import_coor(block, monkey=None, postfix="_standardized"):
     Returns
     -------
     pandas.DataFrame
-        Coordinate data with a two-level column index (joint, dim).
+        Coordinate data with a two-level column index (keypoint, dim).
     """
     block_str = _block_str(block, monkey)
     coor_file = path['movement'] / 'recon' / f'coor_{block_str}{postfix}.csv'
@@ -856,20 +856,20 @@ def import_cartesian_quan(block, monkey=None, quans=None):
     Returns
     -------
     df_quan : pandas.DataFrame
-        Quantified data with a two-level column index (joint, quan).
-    joints : list of str
-        List of joint names.
+        Quantified data with a two-level column index (keypoint, quan).
+    keypoints : list of str
+        List of keypoint names.
     quans : list of str
         List of quantified dimensions.
     """
     block_str = _block_str(block, monkey)
     df_quan = pd.read_csv(path['movement'] / 'recon' / f'cartesian_quan_{block_str}.csv', index_col=0, header=[0, 1])
-    joints = df_quan.columns.get_level_values(0).unique().to_list()
+    keypoints = df_quan.columns.get_level_values(0).unique().to_list()
     if quans is None:
         quans = df_quan.columns.get_level_values(1).unique().to_list()
     else:
         df_quan = df_quan.xs(quans, axis=1, level=1)
-    return df_quan, joints, quans
+    return df_quan, keypoints, quans
 
 def import_euler_angle_quan(block, monkey=None, quans=None):
     """
@@ -887,22 +887,22 @@ def import_euler_angle_quan(block, monkey=None, quans=None):
     Returns
     -------
     df_quan : pandas.DataFrame
-        Quantified data with a two-level column index (joint, quan).
-    joints : list of str
-        List of joint names.
+        Quantified data with a two-level column index (keypoint, quan).
+    keypoints : list of str
+        List of keypoint names.
     quans : list of str
         List of quantified dimensions.
     """
     block_str = _block_str(block, monkey)
     df_quan = pd.read_csv(path['movement'] / 'recon' / f'euler_angle_quan_{block_str}.csv', index_col=0, header=[0, 1])
-    joints = df_quan.columns.get_level_values(0).unique().to_list()
+    keypoints = df_quan.columns.get_level_values(0).unique().to_list()
     if quans is None:
         quans = df_quan.columns.get_level_values(1).unique().to_list()
     else:
         df_quan = df_quan.xs(quans, axis=1, level=1)
-    return df_quan, joints, quans
+    return df_quan, keypoints, quans
 
-def import_cartesian_vel_norm(block, monkey=None, postfix="", return_joints=False):
+def import_cartesian_vel_norm(block, monkey=None, postfix="", return_keypoints=False):
     """
     Import Cartesian velocity-norm data.
 
@@ -914,24 +914,24 @@ def import_cartesian_vel_norm(block, monkey=None, postfix="", return_joints=Fals
         Animal identifier.
     postfix : str
         Filename suffix.
-    return_joints : bool
-        If True, also return the joint name list.
+    return_keypoints : bool
+        If True, also return the keypoint name list.
 
     Returns
     -------
     pandas.DataFrame or tuple
-        Velocity-norm data; if return_joints=True, returns (df, joints).
+        Velocity-norm data; if return_keypoints=True, returns (df, keypoints).
     """
     block_str = _block_str(block, monkey)
     df_vel_norm = pd.read_csv(path['movement'] / 'recon' / f'cartesian_vel_norm_{block_str}{postfix}.csv', index_col=0)
-    # joints = df_vel_norm.columns.get_level_values(0).unique().to_list()
-    if return_joints:
-        joints = import_joints()
-        return df_vel_norm, joints
+    # keypoints = df_vel_norm.columns.get_level_values(0).unique().to_list()
+    if return_keypoints:
+        keypoints = import_keypoints()
+        return df_vel_norm, keypoints
     else:
         return df_vel_norm
 
-def import_angle_vel(block, monkey=None, prefix="angle_vel", postfix="_smoothed", return_joints=False):
+def import_angle_vel(block, monkey=None, prefix="angle_vel", postfix="_smoothed", return_keypoints=False):
     """
     Import angular-velocity data.
 
@@ -945,24 +945,24 @@ def import_angle_vel(block, monkey=None, prefix="angle_vel", postfix="_smoothed"
         Filename prefix, default 'angle_vel'.
     postfix : str
         Filename suffix, default '_smoothed'.
-    return_joints : bool
-        If True, also return the joint name list.
+    return_keypoints : bool
+        If True, also return the keypoint name list.
 
     Returns
     -------
     pandas.DataFrame or tuple
-        Angular-velocity data; if return_joints=True, returns (df, joints).
+        Angular-velocity data; if return_keypoints=True, returns (df, keypoints).
     """
     block_str = _block_str(block, monkey)
     df_vel_norm = pd.read_csv(path['movement'] / 'recon' / f'{prefix}_{block_str}{postfix}.csv', index_col=0)
-    # joints = df_vel_norm.columns.get_level_values(0).unique().to_list()
-    if return_joints:
-        joints = import_joints()
-        return df_vel_norm, joints
+    # keypoints = df_vel_norm.columns.get_level_values(0).unique().to_list()
+    if return_keypoints:
+        keypoints = import_keypoints()
+        return df_vel_norm, keypoints
     else:
         return df_vel_norm
 
-def import_kin_quan(block, monkey=None, quan="cartesian_vel_norm", postfix="_smoothed", return_joints=False):
+def import_kin_quan(block, monkey=None, quan="cartesian_vel_norm", postfix="_smoothed", return_keypoints=False):
     """
     Generic interface for importing kinematic quantified data.
 
@@ -977,20 +977,20 @@ def import_kin_quan(block, monkey=None, quan="cartesian_vel_norm", postfix="_smo
         'cartesian_vel_norm'.
     postfix : str
         Filename suffix, default '_smoothed'.
-    return_joints : bool
-        If True, also return the joint name list.
+    return_keypoints : bool
+        If True, also return the keypoint name list.
 
     Returns
     -------
     pandas.DataFrame or tuple
-        Kinematic quantified data; if return_joints=True, returns (df, joints).
+        Kinematic quantified data; if return_keypoints=True, returns (df, keypoints).
     """
     block_str = _block_str(block, monkey)
     df_vel_norm = pd.read_csv(path['movement'] / 'recon' / f'{quan}_{block_str}{postfix}.csv', index_col=0)
-    # joints = df_vel_norm.columns.get_level_values(0).unique().to_list()
-    if return_joints:
-        joints = import_joints()
-        return df_vel_norm, joints
+    # keypoints = df_vel_norm.columns.get_level_values(0).unique().to_list()
+    if return_keypoints:
+        keypoints = import_keypoints()
+        return df_vel_norm, keypoints
     else:
         return df_vel_norm
 
@@ -1051,7 +1051,7 @@ def import_euler_angle(block, monkey=None):
     Returns
     -------
     pandas.DataFrame
-        Euler-angle data with a two-level column index (joint, dim).
+        Euler-angle data with a two-level column index (keypoint, dim).
     """
     block_str = _block_str(block, monkey)
     df_euler = pd.read_csv(path['movement'] / 'recon' / f'euler_angle_{block_str}.csv', header=[0, 1], index_col=0)

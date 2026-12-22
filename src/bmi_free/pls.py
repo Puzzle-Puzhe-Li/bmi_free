@@ -12,7 +12,7 @@ import numpy as np
 from joblib import Parallel, delayed, dump, load as jl_load
 
 from bmi_free.io import (
-    import_annots, import_blocks, import_data_info, import_joints, import_fps,
+    import_annots, import_blocks, import_data_info, import_keypoints, import_fps,
     path as data_path, import_onsets, get_bdf_start_time, import_ecog_prep, import_miss_annots
 )
 from bmi_free.features import (
@@ -356,7 +356,7 @@ def export_pred(
     annots: mne.Annotations = None,
     window_s: float = 10.0,
     overlap: float = 0.2,
-    joint_order: list = None,
+    keypoint_order: list = None,
 ) -> None:
     """
     Export the full-time-axis prediction results as EDF.
@@ -364,7 +364,7 @@ def export_pred(
     Parameters
     ----------
     edf_data : dict
-        Each joint contains keys such as y_pred_full, valid_mask, generated
+        Each keypoint contains keys such as y_pred_full, valid_mask, generated
         by build_full_time_axis and sliding_r_with_valid_mask.
     path_edf : Path
         Output file path.
@@ -380,17 +380,17 @@ def export_pred(
         Sliding-window length (seconds), default 10.0.
     overlap : float
         Window overlap ratio [0, 1), default 0.2.
-    joint_order : list, optional
-        Export order of the joints.
+    keypoint_order : list, optional
+        Export order of the keypoints.
     """
     window = int(window_s * sfreq)
     step = max(1, int(window * (1 - overlap)))
-    joints = edf_data.keys()
+    keypoints = edf_data.keys()
     
     ch_names, ch_types, data_rows = [], [], []
     
-    for joint in joints:
-        d = edf_data[joint]
+    for keypoint in keypoints:
+        d = edf_data[keypoint]
         y_true = d['y_true_full']
         y_pred = d['y_pred_full']
         r_ts = d['r_ts']
@@ -401,7 +401,7 @@ def export_pred(
         y_pred_export = np.nan_to_num(y_pred, nan=0)
         r_export = np.nan_to_num(r_ts, nan=0)
 
-        ch_names.extend([f'{joint}', f'{joint}_pred', f'{joint}_r'])
+        ch_names.extend([f'{keypoint}', f'{keypoint}_pred', f'{keypoint}_r'])
         ch_types.extend(['misc', 'misc', 'misc'])
         data_rows.extend([y_true_export*1.5, y_pred_export*1.5 + 150, r_export * 150])
     
@@ -431,10 +431,10 @@ def export_pred(
     print(f'✅ Exported to {path_edf}')
 
 
-def pls_joint(
+def pls_keypoint(
     features,
     df,
-    joint,
+    keypoint,
     path_out,
     tag="",
     ncomp=10,
@@ -448,16 +448,16 @@ def pls_joint(
     involvement=None
 ):
     """
-    Core workflow of single-joint PLS regression.
+    Core workflow of single-keypoint PLS regression.
 
     Parameters
     ----------
     features : mne.time_frequency.EpochsTFRArray
         Full feature matrix.
     df : pandas.DataFrame
-        Velocity data of all joints.
-    joint : str
-        Name of the joint to train.
+        Velocity data of all keypoints.
+    keypoint : str
+        Name of the keypoint to train.
     path_out : Path
         Output directory for model/weight files.
     tag : str
@@ -484,14 +484,14 @@ def pls_joint(
     Returns
     -------
     dict
-        Result dictionary containing keys such as joint, r_train, r_test,
+        Result dictionary containing keys such as keypoint, r_train, r_test,
         r_all, y_train_pred, y_test_pred, y_train, y_test, pls, sy, loaded,
         alive_indices, n_train, t_test.
     """
 
     block = features.info['description']
-    fname_model = path_out / f'model_{block}_{joint}{tag}.joblib'
-    fname_weights = path_out / f'weights_{block}_{joint}{tag}.h5'    
+    fname_model = path_out / f'model_{block}_{keypoint}{tag}.joblib'
+    fname_weights = path_out / f'weights_{block}_{keypoint}{tag}.h5'    
 
     if fname_model.exists():
         if if_export:   # only need to return results when exporting
@@ -514,7 +514,7 @@ def pls_joint(
                 )
 
                 return {
-                    'joint': joint,
+                    'keypoint': keypoint,
                     'r_train': float(r_train),
                     'r_test': float(r_test),
                     'r_all': float(r_all),
@@ -525,7 +525,7 @@ def pls_joint(
                     'pls': pls,
                     'sy': sy,
                     'loaded': True,
-                    'alive_indices': features_joint.selection,
+                    'alive_indices': features_keypoint.selection,
                     'n_train': n_train,
                     't_test': t_test
                 }
@@ -534,20 +534,20 @@ def pls_joint(
     else:
 
         frame_times = features.metadata['frame_times']
-        coor_selection = select_coors(block, joint, frame_times, involvement=involvement)
-        features_joint, df_vel_joint = select_features_and_coors(
+        coor_selection = select_coors(block, keypoint, frame_times, involvement=involvement)
+        features_keypoint, df_vel_keypoint = select_features_and_coors(
             features,
             df,
             feature_selection=feature_selection,
             coor_selection=coor_selection
         )
-        X = features_joint.get_data(picks='all')
+        X = features_keypoint.get_data(picks='all')
         T = X.shape[0]
         orig_shape = X.shape[1:]
 
         if shuffle_dims is not None:
             X = shuffle_X(X, shuffle_dims=shuffle_dims, seed=98, 
-                          save_as=path_out / f'shuffle_{block}_{joint}{tag}.pkl' )
+                          save_as=path_out / f'shuffle_{block}_{keypoint}{tag}.pkl' )
 
         X = X.reshape(T, -1)
 
@@ -560,10 +560,10 @@ def pls_joint(
             X_tr = sx.fit_transform(X_tr)
             X_te = sx.transform(X_te)
 
-        y = df_vel_joint[joint].values.astype('float64')
+        y = df_vel_keypoint[keypoint].values.astype('float64')
         y_train = y[:n_train]
         y_test = y[n_train:]
-        t_test = df_vel_joint.index[n_train]
+        t_test = df_vel_keypoint.index[n_train]
 
         y_tr = y_train.reshape(-1, 1)
         sy = None
@@ -595,13 +595,13 @@ def pls_joint(
                 W = W[:, :, np.newaxis]
                 w_times = np.array([0.0])
             else:
-                w_times = features_joint.times
+                w_times = features_keypoint.times
 
             weights = mne.time_frequency.RawTFRArray(
-                info=features_joint.info,
+                info=features_keypoint.info,
                 data=W,
                 times=w_times,
-                freqs=features_joint.freqs,
+                freqs=features_keypoint.freqs,
                 method='PLS_weight',
             )
             weights.save(fname_weights, overwrite=True)
@@ -619,7 +619,7 @@ def pls_joint(
         dump(model_payload, fname_model)
 
         return {
-            'joint': joint,
+            'keypoint': keypoint,
             'r_train': float(r_train),
             'r_test': float(r_test),
             'r_all': float(r_all),
@@ -630,13 +630,13 @@ def pls_joint(
             'pls': pls,
             'sy': sy,
             'loaded': False,
-            'alive_indices': features_joint.selection,
+            'alive_indices': features_keypoint.selection,
             'n_train': n_train,
             't_test': t_test
         }
 
 
-def pls_joints(
+def pls_keypoints(
     features,
     df,
     path_out,
@@ -657,7 +657,7 @@ def pls_joints(
     overlap=0.2,
 ):
     """
-    Run PLS regression for all joints, optionally exporting the prediction
+    Run PLS regression for all keypoints, optionally exporting the prediction
     results as EDF.
 
     Parameters
@@ -665,7 +665,7 @@ def pls_joints(
     features : mne.time_frequency.EpochsTFRArray
         Feature data matrix.
     df : pandas.DataFrame
-        Velocity data, with joints as columns.
+        Velocity data, with keypoints as columns.
     path_out : Path
         Output directory.
     tag : str
@@ -689,7 +689,7 @@ def pls_joints(
     if_export : bool
         Whether to export the prediction results as EDF.
     if_log_r : bool
-        Whether to print the r value of each joint.
+        Whether to print the r value of each keypoint.
     save_items : list of str
         Items to save into the model file.
     vel_thr : float, optional
@@ -702,12 +702,12 @@ def pls_joints(
     Returns
     -------
     list of dict
-        PLS result dictionary for each joint.
+        PLS result dictionary for each keypoint.
     """
 
     block = features.info['description']
     sfreq = features.info['sfreq']
-    joints = df.columns.tolist()
+    keypoints = df.columns.tolist()
 
     n_frames_total = len(features)
 
@@ -716,10 +716,10 @@ def pls_joints(
 
     if n_jobs > 0:
         results = Parallel(n_jobs=n_jobs, verbose=verbose)(
-            delayed(pls_joint)(
+            delayed(pls_keypoint)(
                 features=features,
                 df=df,
-                joint=joint,
+                keypoint=keypoint,
                 path_out=path_out,
                 tag=tag,
                 ncomp=ncomp,
@@ -731,14 +731,14 @@ def pls_joints(
                 if_export=if_export,
                 shuffle_dims=shuffle_dims,
                 involvement=involvement
-            ) for joint in joints
+            ) for keypoint in keypoints
         )
     else:
         results = [
-            pls_joint(
+            pls_keypoint(
                 features=features,
                 df=df,
-                joint=joint,
+                keypoint=keypoint,
                 path_out=path_out,
                 tag=tag,
                 ncomp=ncomp,
@@ -750,7 +750,7 @@ def pls_joints(
                 if_export=if_export,
                 shuffle_dims=shuffle_dims,
                 involvement=involvement
-            ) for joint in joints
+            ) for keypoint in keypoints
         ]
 
     # Export EDF
@@ -766,10 +766,10 @@ def pls_joints(
             all_t_test = []
             
             for res in results:
-                joint = res['joint']
+                keypoint = res['keypoint']
                 
                 if if_log_r:
-                    print(f'  {joint}: train_r={res["r_train"]:.4f}, test_r={res["r_test"]:.4f}, all_r={res["r_all"]:.4f}')
+                    print(f'  {keypoint}: train_r={res["r_train"]:.4f}, test_r={res["r_test"]:.4f}, all_r={res["r_all"]:.4f}')
                 
                 # Build the full time axis
                 y_valid = np.concatenate([res['y_train'], res['y_test']])
@@ -782,7 +782,7 @@ def pls_joints(
                     y_train_pred=res['y_train_pred'],
                     y_test_pred=res['y_test_pred'],
                     y_valid=y_valid,
-                    y_all=df[joint].values
+                    y_all=df[keypoint].values
                 )
                 
                 # Compute sliding-window r
@@ -797,7 +797,7 @@ def pls_joints(
                 )
                 
                 full_data['r_ts'] = r_ts
-                all_edf_data[joint] = full_data
+                all_edf_data[keypoint] = full_data
                 
                 # Collect y for statistics
                 all_y_train.append(res['y_train'])
@@ -829,7 +829,7 @@ def pls_joints(
             )
             miss_annots = import_miss_annots(block=block, orig_time=start_time)
 
-            if 'Wrist(L)' not in joints:
+            if 'Wrist(L)' not in keypoints:
                 jsl_map = {
                     'Nose':['Neck'],
                     'Head':['Neck', 'Back'],
@@ -860,7 +860,7 @@ def pls_joints(
                 onset=np.array(all_t_test),
                 duration=0,
                 description='test_set',
-                ch_names=[[j] for j in joints],
+                ch_names=[[j] for j in keypoints],
                 orig_time=start_time,
             )
             
@@ -875,11 +875,11 @@ def pls_joints(
                 annots=annots,
                 window_s=window_s,
                 overlap=overlap,
-                joint_order=joints,
+                keypoint_order=keypoints,
             )
     
 
-def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, None), mode='zscore', block=None):
+def load_weights(path_out, tag="", keypoints=None, absolute=False, baseline=(None, None), mode='zscore', block=None):
     """
     Load PLS weights (TFR format), with optional baseline correction.
 
@@ -889,8 +889,8 @@ def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, 
         Directory containing the weight files.
     tag : str
         Filename tag suffix.
-    joints : list of str, optional
-        List of joints to load; None means all.
+    keypoints : list of str, optional
+        List of keypoints to load; None means all.
     absolute : bool
         If True, take the absolute value of the weights.
     baseline : tuple of (float or None, float or None)
@@ -908,18 +908,18 @@ def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, 
         {block: TFR} dictionary.
     """
 
-    if joints is None:
-        joints = import_joints()
+    if keypoints is None:
+        keypoints = import_keypoints()
         
     weights_dict = {}
     blocks_loaded = [block] if block is not None else import_blocks()
     for block in blocks_loaded:        
         W = []
-        joints_include = []
-        for joint in joints:
-            fname = path_out / f'weights_{block}_{joint}{tag}.h5'
+        keypoints_include = []
+        for keypoint in keypoints:
+            fname = path_out / f'weights_{block}_{keypoint}{tag}.h5'
             if fname.exists():
-                joints_include.append(joint)
+                keypoints_include.append(keypoint)
                 weights = mne.time_frequency.read_tfrs(fname)
                 W.append(weights.get_data())
                
@@ -934,7 +934,7 @@ def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, 
             data=W,                     # (n_epochs, n_channels, n_freqs, n_times)
             times=weights.times,
             freqs=weights.freqs,
-            metadata=pd.DataFrame({'joint': joints_include}),
+            metadata=pd.DataFrame({'keypoint': keypoints_include}),
         )  
         
         if baseline is not None:
@@ -946,48 +946,48 @@ def load_weights(path_out, tag="", joints=None, absolute=False, baseline=(None, 
         return weights_dict[block]
     return weights_dict
 
-def load_r(path_out, joints=None, sort_index=True):
+def load_r(path_out, keypoints=None, sort_index=True):
     """
-    Load the PLS test-set r values for all blocks and joints.
+    Load the PLS test-set r values for all blocks and keypoints.
 
     Parameters
     ----------
     path_out : Path
         Directory containing the model files.
-    joints : list of str, optional
-        List of joints to load; None means all.
+    keypoints : list of str, optional
+        List of keypoints to load; None means all.
     sort_index : bool
-        If True, sort the index by (monkey, joint).
+        If True, sort the index by (monkey, keypoint).
 
     Returns
     -------
     pandas.DataFrame
-        Table of r values, containing monkey, joint, r columns and tag info.
+        Table of r values, containing monkey, keypoint, r columns and tag info.
     """
     from joblib import load as jl_load
     import re
 
-    if joints is None:
-        joints = import_joints()
+    if keypoints is None:
+        keypoints = import_keypoints()
 
     records = []
 
     for block in import_blocks():
         monkey = block[:1]
-        for joint in joints:
-            for fname_model in sorted(path_out.glob(f'model_{block}_{joint}*.joblib')):
-                tag = Tag.from_str(fname_model.stem.replace(f'model_{block}_{joint}', ''))
+        for keypoint in keypoints:
+            for fname_model in sorted(path_out.glob(f'model_{block}_{keypoint}*.joblib')):
+                tag = Tag.from_str(fname_model.stem.replace(f'model_{block}_{keypoint}', ''))
                 records.append({
-                    'monkey': monkey, 'joint': joint, 
+                    'monkey': monkey, 'keypoint': keypoint, 
                     'r': jl_load(fname_model)['r_test']
                     } | tag)        
 
 
     df_r = pd.DataFrame(records)
-    df_r['joint'] = pd.Categorical(df_r['joint'], categories=[j for j in joints if j in df_r['joint'].unique()])
+    df_r['keypoint'] = pd.Categorical(df_r['keypoint'], categories=[j for j in keypoints if j in df_r['keypoint'].unique()])
     
     if sort_index:
-        df_r = df_r.set_index(['monkey', 'joint'])
+        df_r = df_r.set_index(['monkey', 'keypoint'])
         df_r = df_r.sort_index()
 
     return df_r
@@ -996,7 +996,7 @@ def _infer_x(data):
     """
     Automatically infer the x-axis variable name.
 
-    If data has no columns other than r, monkey, joint, return 'joint'; if
+    If data has no columns other than r, monkey, keypoint, return 'keypoint'; if
     there is exactly one such column, return its name; otherwise return the
     first column.
 
@@ -1010,9 +1010,9 @@ def _infer_x(data):
     str
         Inferred x-axis variable name.
     """
-    keys = [i for i in data.columns if i not in ['r', 'monkey', 'joint']]
+    keys = [i for i in data.columns if i not in ['r', 'monkey', 'keypoint']]
     if len(keys) == 0:
-        return 'joint'
+        return 'keypoint'
     elif len(keys) == 1:
         return keys[0]
     else:
@@ -1039,8 +1039,8 @@ def plot_r(data, plot_fun=sns.barplot, rot_x=False, **kwargs):
 
     df_r = load_r(data) if isinstance(data, (str, Path)) else data
 
-    if 'joint' in df_r.index.names:
-        df_r = df_r.reset_index(['joint']).reset_index()
+    if 'keypoint' in df_r.index.names:
+        df_r = df_r.reset_index(['keypoint']).reset_index()
     x = kwargs.pop('x', _infer_x(df_r))
     y = kwargs.pop('y', 'r')
     n_x = df_r[x].unique().size if x is not None else 1
@@ -1061,7 +1061,7 @@ def plot_r(data, plot_fun=sns.barplot, rot_x=False, **kwargs):
     
     if plt.gcf().axes.index(plt.gca()) == 0:
         plt.gcf().set_size_inches(n_x * 0.5, 3)
-    if x == 'joint' or rot_x:
+    if x == 'keypoint' or rot_x:
         plt.xticks(rotation=30, ha='right')
 
 
@@ -1089,7 +1089,7 @@ def stat_r(data, ctrl_group=None):
 
     x = _infer_x(df_r)
     
-    df_r.reset_index('joint', inplace=True)
+    df_r.reset_index('keypoint', inplace=True)
     df_r.set_index(x, append=True, inplace=True)
     df_r_stat = df_r.groupby(['monkey', x])['r'].agg(['mean', 'std']).round(3)
     groups = df_r.index.get_level_values(x).unique().to_list()
