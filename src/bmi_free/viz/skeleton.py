@@ -1,7 +1,7 @@
 """
 skeleton.py
 -----------
-Skeleton visualization module. It calls plot_skeleton.m in the skeleton/
+Skeleton visualization module. It calls plot_skeleton.m in the assets/skeleton/
 subdirectory next to this file through the MATLAB Engine API for Python,
 keeping the drawing style consistent with viz_kinetics.m.
 
@@ -16,8 +16,8 @@ Dependencies:
     2. Install the MATLAB Engine API for Python, one of:
          a) pip install matlabengine   (must match the local MATLAB version)
          b) cd "<matlabroot>/extern/engines/python" && python setup.py install
-    3. A skeleton/ subdirectory must exist next to this file, containing the
-       plot_skeleton.m provided with this file (the 'grid'/'animation' two
+    3. An assets/skeleton/ subdirectory must exist next to this file, containing
+       the plot_skeleton.m provided with this file (the 'grid'/'animation' two
        functions are merged into this one file and dispatched by the first
        argument mode, because MATLAB can only call the first function of a
        function file directly from outside).
@@ -456,8 +456,10 @@ def _normalize_frame_selection(coor, indices, shape):
 # MATLAB engine management / export display
 # =========================================================
 
-# Directory containing plot_skeleton.m (sibling of this file)
-_MATLAB_SKELETON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skeleton")
+# Directory containing plot_skeleton.m (asset directory, sibling of this file)
+_MATLAB_SKELETON_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "assets", "skeleton"
+)
 
 # MATLAB engine singleton: lazily started and reused in-process, avoiding a slow MATLAB restart on every call
 _MATLAB_ENGINE = None
