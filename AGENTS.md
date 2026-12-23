@@ -52,7 +52,13 @@ This file records the project rules that AI agents must follow.
 
 ## Import Conventions
 
-- When importing from `bmi_free`, always use the explicit `from bmi_free.<module> import <func>` form. Do not use `from bmi_free import *` or rely on re-exporting all names at the package level, because of name conflicts (e.g., `close_matlab_engine`) and optional dependencies (e.g., `viz.cortex` requires `fitz`, `viz.skeleton` requires MATLAB).
+- When importing from `bmi_free`, always use the explicit `from bmi_free.<module> import <func>` form. Do not use `from bmi_free import *` or rely on re-exporting all names at the package level, because of name conflicts (e.g., `close_matlab_engine`) and optional dependencies (e.g., `viz.skeleton` requires MATLAB).
+
+## Cortex Layout Assets
+
+- `viz.cortex` reads only `viz/assets/cortex/layout_<version>.npz` and `montage_<version>.fif` at runtime; it never imports PyMuPDF.
+- PyMuPDF is an optional dependency, used only by `python -m bmi_free.viz.cortex` to rebuild those assets from the source drawings (`pip install bmi_free[cortex-assets]`).
+- Treat the `.npz` and `.fif` as generated artifacts: change them by editing the drawings and re-running the builder, never by hand.
 
 ## Interaction Style
 
