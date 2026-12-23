@@ -168,12 +168,43 @@ def _blink_thresh(sig, sfreq, n_std=3.0):
     return max(n_std * 1.4826 * mad, 1e-12)
 
 
-def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
-                sample_start=None, sample_duration=1800.0,
-                muscle_threshold=4.0, muscle_freq=(110.0, 140.0),
-                progress=None, fit_sfreq=None):
+def preprocess_ica_raw(raw, progress=None):
     """
-    Fit an ICA on the raw data restricted to ``segment``.
+    Preprocess one raw recording for ICA: high-pass filter and common-average
+    re-reference.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Raw data. Data channels are every channel except stim channels.
+    progress : callable | None
+        Optional callback ``progress(message: str)`` invoked at each long stage.
+
+    Returns
+    -------
+    mne.io.Raw
+        The preprocessed copy, at the sampling rate of the input.
+    """
+    raw = raw.copy().load_data(verbose='ERROR')
+    picks = _data_picks(raw)
+
+    if progress is not None:
+        progress("高通滤波…")
+    raw.filter(l_freq=1.0, h_freq=None, picks=picks, verbose='ERROR')
+
+    if progress is not None:
+        progress("全局平均参考…")
+    raw.set_eeg_reference('average', verbose='ERROR')
+    return raw
+
+
+def annotate_ica_segments(raw, segment='muscle', sample_start=None,
+                          sample_duration=1800.0, muscle_threshold=4.0,
+                          muscle_freq=(110.0, 140.0), sample_start_fallback=0.0,
+                          progress=None):
+    """
+    Annotate the samples of a preprocessed raw that must be excluded from an
+    ICA fit.
 
     All segments first restrict the fit to the sample window
     ``[sample_start, sample_start + sample_duration]`` (everything outside is
@@ -189,54 +220,35 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     Parameters
     ----------
     raw : mne.io.Raw
-        Raw data. Data channels are every channel except stim channels.
-    n_components : int
-        Number of ICA components to fit.
-    seed : int
-        Random seed for the ICA.
+        Preprocessed raw data, see `preprocess_ica_raw`. Annotations are added
+        in place.
     segment : {'muscle', 'clean', 'sample'}
         Which portion of the sample window to fit on (see above).
     sample_start : float | None
         Reference time (seconds, relative to the raw's first sample) of the
         sample window. If ``None``, it is looked up from the raw's
-        ``sample_start`` annotation; if absent, 0.
+        ``sample_start`` annotation; if absent, ``sample_start_fallback``.
     sample_duration : float
         Length of the sample window (seconds).
     muscle_threshold : float
         Z-score threshold for the muscle-artifact detector.
     muscle_freq : tuple
         (low, high) band-pass frequencies (Hz) for muscle-artifact scoring.
+    sample_start_fallback : float
+        Sample window start (seconds) used when neither ``sample_start`` nor
+        the raw's annotation provides one.
     progress : callable | None
         Optional callback ``progress(message: str)`` invoked at each long stage.
-    fit_sfreq : float | None
-        If set and above the raw sampling rate, downsample a copy for the ICA
-        fit only (the returned ``raw`` keeps its original rate). Speeds up the
-        fit at negligible cost for low-frequency artifact components.
 
     Returns
     -------
-    ica : mne.preprocessing.ICA
-        The fitted ICA.
-    raw : mne.io.Raw
-        The (possibly annotated) raw copy the ICA was fitted on.
+    mne.io.Raw
+        The annotated raw (same object as the input).
     """
-    raw = raw.copy().load_data(verbose='ERROR')
-    picks = _data_picks(raw)
-
-    if progress is not None:
-        progress("高通滤波…")
-    raw.filter(l_freq=1.0, h_freq=None, picks=picks, verbose='ERROR')
-
-    if progress is not None:
-        progress("全局平均参考…")
-    raw.set_eeg_reference('average', verbose='ERROR')
-
-    # All segments first restrict the fit to the sample window: everything
-    # outside [sample_start, sample_start + sample_duration] is bad.
     ss = sample_start
     if ss is None:
         ss = _sample_start_from_annotations(raw)
-    ss = 0.0 if ss is None else float(ss)
+    ss = float(sample_start_fallback if ss is None else ss)
     sfreq = raw.info['sfreq']
     dur = raw.n_times / sfreq
     spans = []
@@ -264,6 +276,100 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
         raw.set_annotations(raw.annotations + annot_muscle)
     # 'clean': rely on the bad annotations already present (plus the sample-window ones).
     # 'sample': no additional rejection beyond the sample window.
+    return raw
+
+
+def _bad_sample_mask(raw):
+    """Boolean mask of the samples covered by a 'bad' annotation."""
+    sfreq = raw.info['sfreq']
+    bad = np.zeros(raw.n_times, dtype=bool)
+    for onset, duration, description in zip(
+            raw.annotations.onset, raw.annotations.duration,
+            raw.annotations.description):
+        if 'bad' not in str(description).lower():
+            continue
+        start = max(int(round(float(onset) * sfreq)), 0)
+        stop = min(int(round((float(onset) + float(duration)) * sfreq)),
+                   raw.n_times)
+        if stop > start:
+            bad[start:stop] = True
+    return bad
+
+
+def _ica_fit_samples(raw, fit_sfreq=None):
+    """Good samples of the data channels of an annotated raw, at the fit rate.
+
+    Returns
+    -------
+    data : numpy.ndarray
+        (n_channels, n_samples) array of the samples no 'bad' annotation
+        covers, at ``fit_sfreq`` (the input rate when no downsampling applies).
+        Only data channels (every channel except stim channels) are kept.
+    sfreq : float
+        Sampling rate of ``data``.
+    ch_types : list of str
+        Channel types, aligned with the rows of ``data``.
+    """
+    if fit_sfreq is not None and raw.info['sfreq'] > fit_sfreq:
+        raw = raw.copy().resample(fit_sfreq, verbose='ERROR')
+    picks = _data_picks(raw)
+    good = ~_bad_sample_mask(raw)
+    types = raw.get_channel_types()
+    return raw.get_data(picks=picks)[:, good], float(raw.info['sfreq']), \
+        [types[i] for i in picks]
+
+
+def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
+                sample_start=None, sample_duration=1800.0,
+                muscle_threshold=4.0, muscle_freq=(110.0, 140.0),
+                progress=None, fit_sfreq=None):
+    """
+    Fit an ICA on the raw data restricted to ``segment``.
+
+    See `annotate_ica_segments` for how ``segment`` restricts the fit, and
+    `prepare_ica_session` to fit one ICA shared by several blocks of a
+    session.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Raw data. Data channels are every channel except stim channels.
+    n_components : int
+        Number of ICA components to fit.
+    seed : int
+        Random seed for the ICA.
+    segment : {'muscle', 'clean', 'sample'}
+        Which portion of the sample window to fit on.
+    sample_start : float | None
+        Reference time (seconds, relative to the raw's first sample) of the
+        sample window. If ``None``, it is looked up from the raw's
+        ``sample_start`` annotation; if absent, 0.
+    sample_duration : float
+        Length of the sample window (seconds).
+    muscle_threshold : float
+        Z-score threshold for the muscle-artifact detector.
+    muscle_freq : tuple
+        (low, high) band-pass frequencies (Hz) for muscle-artifact scoring.
+    progress : callable | None
+        Optional callback ``progress(message: str)`` invoked at each long stage.
+    fit_sfreq : float | None
+        If set and above the raw sampling rate, downsample a copy for the ICA
+        fit only (the returned ``raw`` keeps its original rate). Speeds up the
+        fit at negligible cost for low-frequency artifact components.
+
+    Returns
+    -------
+    ica : mne.preprocessing.ICA
+        The fitted ICA.
+    raw : mne.io.Raw
+        The (possibly annotated) raw copy the ICA was fitted on.
+    """
+    raw = preprocess_ica_raw(raw, progress=progress)
+    raw = annotate_ica_segments(
+        raw, segment=segment, sample_start=sample_start,
+        sample_duration=sample_duration, muscle_threshold=muscle_threshold,
+        muscle_freq=muscle_freq, progress=progress)
+    picks = _data_picks(raw)
 
     fit_raw = raw
     if fit_sfreq is not None and raw.info['sfreq'] > fit_sfreq:
@@ -275,6 +381,91 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     ica = mne.preprocessing.ICA(n_components=n_components, random_state=seed)
     ica.fit(fit_raw, picks=picks, reject_by_annotation=True)
     return ica, raw
+
+
+def prepare_ica_session(raw_paths, sample_starts=None, n_components=10, seed=0,
+                        segment='muscle', sample_duration=1800.0,
+                        muscle_threshold=4.0, muscle_freq=(110.0, 140.0),
+                        fit_sfreq=None, sample_start_fallback=0.0,
+                        progress=None):
+    """
+    Fit one ICA shared by all blocks of a session.
+
+    The blocks are read one at a time: each recording is preprocessed and
+    reduced to its good samples at the fit sampling rate before the next one
+    is opened, so only a single recording is held in memory. The parts of all
+    blocks are then concatenated into one virtual recording for a single fit.
+
+    Parameters
+    ----------
+    raw_paths : dict
+        Block id -> raw BDF path, in the order the blocks are fitted.
+    sample_starts : dict | None
+        Block id -> sample window start (seconds, relative to the block's first
+        sample). A missing or ``None`` entry falls back to the block's own
+        ``sample_start`` annotation, then ``sample_start_fallback``.
+    n_components : int
+        Number of ICA components to fit.
+    seed : int
+        Random seed for the ICA.
+    segment, sample_duration, muscle_threshold, muscle_freq
+        See `annotate_ica_segments`.
+    fit_sfreq : float | None
+        If set and above the blocks' sampling rate, each block is downsampled
+        for the fit only.
+    sample_start_fallback : float
+        Sample window start (seconds) used when no other source provides one.
+    progress : callable | None
+        Optional callback ``progress(message: str)`` invoked at each long stage.
+
+    Returns
+    -------
+    ica : mne.preprocessing.ICA
+        The fitted ICA, shared by every block of the session.
+    """
+    blocks = list(raw_paths)
+    if not blocks:
+        raise ValueError('prepare_ica_session: no block to fit')
+    sample_starts = sample_starts or {}
+
+    parts, sfreq, ch_names, ch_types = [], None, None, None
+    for block in blocks:
+        if progress is not None:
+            progress(f"读取 {block} 的原始 BDF…")
+        raw = mne.io.read_raw_bdf(str(raw_paths[block]), preload=False,
+                                  verbose='ERROR')
+        raw = preprocess_ica_raw(raw, progress=progress)
+        raw = annotate_ica_segments(
+            raw, segment=segment, sample_start=sample_starts.get(block),
+            sample_duration=sample_duration, muscle_threshold=muscle_threshold,
+            muscle_freq=muscle_freq,
+            sample_start_fallback=sample_start_fallback, progress=progress)
+
+        data_names = [raw.ch_names[i] for i in _data_picks(raw)]
+        if ch_names is None:
+            ch_names = data_names
+        elif data_names != ch_names:
+            raise ValueError(f'block {block} has different data channels than '
+                             f'block {blocks[0]}')
+        part, block_sfreq, block_types = _ica_fit_samples(raw, fit_sfreq)
+        if sfreq is None:
+            sfreq, ch_types = block_sfreq, block_types
+        elif block_sfreq != sfreq:
+            raise ValueError(f'block {block} has a different sampling rate '
+                             f'({block_sfreq:g} vs {sfreq:g} Hz)')
+        if part.shape[1] == 0:
+            raise ValueError(f'block {block} has no sample left for the ICA fit')
+        parts.append(part)
+        del raw
+
+    if progress is not None:
+        progress("ICA 拟合中…")
+    info = mne.create_info(ch_names, sfreq, ch_types=ch_types, verbose=False)
+    fit_raw = mne.io.RawArray(np.concatenate(parts, axis=1), info,
+                              copy=None, verbose=False)
+    ica = mne.preprocessing.ICA(n_components=n_components, random_state=seed)
+    ica.fit(fit_raw, picks=_data_picks(fit_raw))
+    return ica
 
 
 def find_blink_time_from_component(ica, raw, blink_ic, sample_start=None,
