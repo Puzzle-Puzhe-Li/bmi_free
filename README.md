@@ -14,6 +14,7 @@ Common domain terms used consistently across the project.
 | keypoint | A labeled body landmark (e.g., `Nose`, `Wrist(L)`) whose 3D position is tracked; the DLC-equivalent term is `bodypart`. |
 | channel | Label of an ECoG channel, e.g., `L11` or `R11`. |
 | electrode | A single recording contact on the ECoG array. |
+| `sample_start` | Time zero of a block (seconds on the raw acquisition BDF timeline), calibrated in the browser and stored in the `sample_start` column of `data_info.csv`; all other annotated time variables of a block are expressed relative to it. |
 
 ## Preprocessing pipeline
 
