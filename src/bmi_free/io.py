@@ -842,7 +842,9 @@ def import_coor(block, monkey=None, postfix="_standardized"):
     """
     block_str = _block_str(block, monkey)
     coor_file = path['movement'] / 'recon' / f'coor_{block_str}{postfix}.csv'
-    df_coor = pd.read_csv(coor_file, header=[0, 1], index_col=0)
+    # The standardized file is written without an index column, so the first
+    # column is the first coordinate (Nose, x), not the time axis.
+    df_coor = pd.read_csv(coor_file, header=[0, 1])
 
     return df_coor
 

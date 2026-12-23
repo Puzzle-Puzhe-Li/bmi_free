@@ -48,7 +48,8 @@ keypoint name.
 import numpy as np
 import pandas as pd
 from pathlib import Path
-from bmi_free.io import import_keypoints
+from scipy.interpolate import Akima1DInterpolator
+from bmi_free.io import import_keypoints, import_pos, path
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -592,3 +593,191 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
             out[m] = w
 
     return pd.DataFrame(out, index=df_pos.index)[LOCAL_ANGVEL_COLUMNS]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Kinematics tables saved per block
+# ─────────────────────────────────────────────────────────────────────────────
+KINEMATICS_FPS = 10                # sampling rate of the saved kinematics tables (Hz)
+
+
+def _native_dt(df_pos: pd.DataFrame, fps: float = None) -> tuple:
+    """Frame interval of the input table and its sampling rate."""
+    if fps:
+        return 1.0 / fps, float(fps)
+    dt = float(np.median(np.diff(df_pos.index.to_numpy(dtype=float))))
+    return dt, 1.0 / dt
+
+
+def compute_global_kinematics(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFrame:
+    """
+    Velocity and acceleration of every keypoint in the world frame.
+
+    Parameters
+    ----------
+    df_pos : pandas.DataFrame
+        Position data with a two-level column index (keypoint, x/y/z) and time
+        (seconds) as the index.
+    fps : float, optional
+        Frame rate of df_pos; estimated from the index when None.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns are a two-level index (keypoint, quantity) with vel_x/y/z,
+        vel_norm, acc_x/y/z and acc_norm. The first row of each quantity is
+        zero, as produced by the forward difference.
+    """
+    dt, _ = _native_dt(df_pos, fps)
+    out = {}
+
+    for keypoint in df_pos.columns.get_level_values(0).unique():
+        pos = df_pos[keypoint][list(AXES)].to_numpy(dtype=float)
+        vel = diff(pos, dt)
+        cal_vector(out, keypoint, 'vel', vel, write_norm=True)
+        acc = diff(vel, dt)
+        cal_vector(out, keypoint, 'acc', acc, write_norm=True)
+
+    df_out = pd.DataFrame(out, index=df_pos.index)
+    df_out.columns = pd.MultiIndex.from_tuples(
+        df_out.columns, names=['keypoint', 'quantity'])
+    return df_out
+
+
+def compute_local_kinematics(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFrame:
+    """
+    Local angular speed and angular acceleration of every body part.
+
+    The angular speed is the local quantity defined by `compute_local_angvel`
+    (each part relative to its parent frame). The angular acceleration is its
+    first difference.
+
+    Parameters
+    ----------
+    df_pos : pandas.DataFrame
+        Position data with a two-level column index (keypoint, x/y/z) and time
+        (seconds) as the index.
+    fps : float, optional
+        Frame rate of df_pos; estimated from the index when None.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns are a two-level index (keypoint, quantity) with angvel (deg/s)
+        and angacc (deg/s²).
+    """
+    dt, _ = _native_dt(df_pos, fps)
+    angvel = compute_local_angvel(df_pos, fps=1.0 / dt)
+
+    out = {}
+    for name in angvel.columns:
+        w = angvel[name].to_numpy(dtype=float)
+        out[(name, 'angvel')] = w
+        a = np.full(len(w), np.nan)
+        a[1:] = np.diff(w) / dt
+        out[(name, 'angacc')] = a
+
+    df_out = pd.DataFrame(out, index=angvel.index)
+    df_out.columns = pd.MultiIndex.from_tuples(
+        df_out.columns, names=['keypoint', 'quantity'])
+    return df_out
+
+
+def resample_kinematics(df_kin: pd.DataFrame,
+                        fps: float = KINEMATICS_FPS) -> pd.DataFrame:
+    """
+    Resample a kinematic table onto a uniform grid with Akima interpolation.
+
+    The grid spans the time range of df_kin at `fps`. Columns containing NaN
+    (e.g. the first frame of the angular quantities) are filled by linear
+    interpolation over their finite samples before the Akima fit.
+
+    Parameters
+    ----------
+    df_kin : pandas.DataFrame
+        Kinematic table with time (seconds) as the index.
+    fps : float
+        Target sampling rate, default 10 Hz.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Resampled table with the same columns and a time index named 'time'.
+    """
+    time = df_kin.index.to_numpy(dtype=float)
+    n_frames = int(np.floor((time[-1] - time[0]) * fps + 1e-9)) + 1
+    grid = time[0] + np.arange(n_frames) / fps
+
+    data = df_kin.to_numpy(dtype=float).copy()
+    for j in range(data.shape[1]):
+        y = data[:, j]
+        ok = np.isfinite(y)
+        if ok.sum() < 5:
+            continue
+        if not ok.all():
+            y = np.interp(np.arange(len(y)), np.flatnonzero(ok), y[ok])
+            data[:, j] = y
+
+    out = Akima1DInterpolator(time, data)(grid)
+    df_out = pd.DataFrame(out, index=grid, columns=df_kin.columns)
+    df_out.index.name = 'time'
+    return df_out
+
+
+def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
+                    overwrite: bool = True, progress=None) -> dict:
+    """
+    Compute and save the global and local kinematics tables of a block.
+
+    The native position data (see `bmi_free.io.import_pos`) is differentiated
+    at its own frame rate and then resampled to `fps` over the full position
+    time range. Two CSV files are written to the block's recon directory:
+
+        kinematics_global_<block>.csv   velocity / acceleration vectors
+        kinematics_local_<block>.csv    local angular speed / acceleration
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    fps : float
+        Sampling rate of the saved tables, default 10 Hz.
+    overwrite : bool
+        Whether to overwrite existing files, default True.
+    progress : callable, optional
+        Called with a stage label string while the computation proceeds.
+
+    Returns
+    -------
+    dict
+        Paths of the two files plus frame count and time range.
+    """
+    def emit(msg):
+        if progress is not None:
+            progress(msg)
+
+    emit('读取位置数据…')
+    df_pos = import_pos(block)
+    native_fps = 1.0 / _native_dt(df_pos)[0]
+
+    emit('计算全局运动学…')
+    df_global = compute_global_kinematics(df_pos, fps=native_fps)
+    emit('计算局部运动学…')
+    df_local = compute_local_kinematics(df_pos, fps=native_fps)
+
+    emit(f'重采样到 {fps:g} Hz…')
+    df_global = resample_kinematics(df_global, fps=fps)
+    df_local = resample_kinematics(df_local, fps=fps)
+
+    emit('保存…')
+    out_dir = path['movement'] / 'recon'
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path_global = out_dir / f'kinematics_global_{block}.csv'
+    path_local = out_dir / f'kinematics_local_{block}.csv'
+    for file, df in ((path_global, df_global), (path_local, df_local)):
+        if overwrite or not file.exists():
+            df.to_csv(file, encoding='utf-8-sig')
+
+    return dict(block=block, fps=fps, n_frames=len(df_global),
+                t_start=float(df_global.index[0]), t_end=float(df_global.index[-1]),
+                global_path=path_global, local_path=path_local)
