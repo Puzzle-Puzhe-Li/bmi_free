@@ -272,6 +272,12 @@ def get_block_raw_path(block):
         raise FileNotFoundError(f"Block {block} not found in {path_block}")
     return path_block
 
+
+def get_blink_workspace_path(block):
+    """Return the blink-annotation workspace of a block."""
+    return path_proj.parent / 'apps' / 'blink_annotator' / 'blink_workspace' / block
+
+
 def import_montage():
     """
     Import the ECoG 64-channel electrode layout (MNE DigMontage).

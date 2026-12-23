@@ -1,0 +1,362 @@
+"""Synchronize the video and ECoG timelines of a block.
+
+Shared by the ``04_synchronization`` notebooks and the browser app, so the
+fitted parameters and the on-demand refit cannot drift apart.
+
+The unit of alignment is a row of ``aligned_frames.csv``: row ``r`` holds each
+camera's local frame index, defined as that camera's frame number minus its
+first frame number. The standardized coordinate table shares that row index,
+and triangulation already assumes the cameras are synchronous, so each row
+carries exactly one time.
+
+``fit_frame_to_sample`` maps a frame index onto the ECoG timeline::
+
+    sample_time = slope * frame_time + intercept
+
+``fixed_fps`` selects how the frame time is built:
+
+- ``True``: linear in the frame index, using the block frame rate. No
+  per-camera clock is consulted, so ``agg`` has no effect.
+- ``False``: each camera's own timestamps define the frame time, and ``agg``
+  collapses the cameras per frame.
+
+Manual blink annotations are the only independent link to ECoG. Different
+camera views judge eyelid closure at systematically different frames, so the
+fit carries one annotation-bias intercept per camera. Those biases are treated
+as a nuisance term and removed; the returned intercept is the balanced mean
+across cameras.
+"""
+
+import numpy as np
+import pandas as pd
+from matplotlib import colormaps
+from sklearn.linear_model import LinearRegression
+
+from bmi_free.io import (
+    get_blink_workspace_path,
+    get_block_raw_path,
+    get_path,
+    import_aligned_frames,
+    import_data_info,
+    loc2sn,
+)
+
+SCHEMES = ((True, "mean"), (True, "median"), (False, "mean"), (False, "median"))
+
+# One fixed colour per camera so every figure assigns the same colour to a camera.
+CAMERA_ORDER = ("F", "FO", "R", "RO", "B", "BO", "L", "LO")
+CAMERA_COLORS = dict(zip(CAMERA_ORDER, colormaps["tab10"].colors))
+
+
+def scheme_name(fixed_fps, agg):
+    """Readable scheme label, e.g. ``fixed-mean``."""
+    return f"{'fixed' if fixed_fps else 'unfixed'}-{agg}"
+
+
+def import_camera_clocks(block):
+    """Return the aligned frame table and one clock array per camera.
+
+    Each clock maps a camera's local frame index to seconds since that camera's
+    first frame. Start times are only guaranteed within one frame, which is the
+    same assumption triangulation already makes.
+    """
+    frames = import_aligned_frames(block)
+    clocks = {}
+    for loc in frames.columns:
+        df = pd.read_csv(get_block_raw_path(block) / f"{loc2sn(loc)}.csv")
+        frame_number = df["frame_number"].to_numpy(dtype=float)
+        timestamp = df["timestamp"].to_numpy(dtype=float)
+        local = (frame_number - frame_number.min()).astype(int)
+        clock = np.full(int(local.max()) + 1, np.nan)
+        clock[local] = (timestamp - timestamp.min()) / 1000.0
+        clocks[loc] = clock
+    return frames, clocks
+
+
+def import_blink_annotations(block):
+    """Return manual blink annotations as a long ``blink_id/camera/frame_id`` table."""
+    workspace = get_blink_workspace_path(block)
+    records = []
+    for camera_dir in sorted(p for p in workspace.iterdir() if p.is_dir()):
+        path = camera_dir / f"blink_frame_{camera_dir.name}.xlsx"
+        if not path.exists():
+            continue
+        df = pd.read_excel(path)
+        df.columns = [str(column).strip() for column in df.columns]
+        valid = df["blink_id"].notna() & df["blink_frame_id"].notna()
+        for blink_id, frame_id in zip(df.loc[valid, "blink_id"], df.loc[valid, "blink_frame_id"]):
+            records.append({
+                "blink_id": int(blink_id),
+                "camera": camera_dir.name,
+                "frame_id": int(frame_id),
+            })
+    return pd.DataFrame(records).sort_values(["blink_id", "camera"]).reset_index(drop=True)
+
+
+def import_ic_peak_times(block):
+    """Return IC peak times (s, relative to sample_start) indexed by blink_id."""
+    path = get_path("ecog") / "ica" / block / f"ica_{block}_blink.csv"
+    df = pd.read_csv(path, encoding="utf-8-sig")
+    return pd.to_numeric(df["sample_time"], errors="coerce").to_numpy(dtype=float)
+
+
+def frame_time(block, fixed_fps=True, agg="mean"):
+    """Time (s, zeroed at row 0) of every aligned frame row.
+
+    With ``fixed_fps`` the axis is linear in the frame index and ``agg`` is
+    ignored. Otherwise the per-camera clocks are aggregated per frame.
+    """
+    frames, clocks = import_camera_clocks(block)
+    n_rows = len(frames)
+
+    if fixed_fps:
+        fps = float(import_data_info(block, if_select=False)["fps"])
+        return np.arange(n_rows, dtype=float) / fps
+
+    per_camera = np.column_stack([
+        _camera_time(frames[loc], clocks[loc]) for loc in frames.columns
+    ])
+    aggregate = np.nanmedian if agg == "median" else np.nanmean
+    return aggregate(per_camera, axis=1)
+
+
+def _camera_time(row_frames, clock):
+    """Map a column of local frame indices to seconds; out-of-range rows are NaN."""
+    index = pd.to_numeric(row_frames, errors="coerce").to_numpy(dtype=float)
+    valid = np.isfinite(index)
+    out = np.full(len(index), np.nan)
+    index = index[valid].astype(int)
+    inside = (index >= 0) & (index < len(clock))
+    values = np.full(len(index), np.nan)
+    values[inside] = clock[index[inside]]
+    out[valid] = values
+    return out
+
+
+def blink_table(block, fixed_fps=True, agg="mean"):
+    """Time of every manual annotation, one row per (blink, camera) pair."""
+    frames, _ = import_camera_clocks(block)
+    annotations = import_blink_annotations(block)
+    axis = frame_time(block, fixed_fps=fixed_fps, agg=agg)
+    row_of = {
+        loc: pd.Series(np.arange(len(frames)), index=frames[loc].to_numpy())
+        for loc in frames.columns
+    }
+
+    times = []
+    for camera, frame_id in zip(annotations["camera"], annotations["frame_id"]):
+        row = row_of[camera].get(frame_id, np.nan)
+        times.append(axis[int(row)] if np.isfinite(row) else np.nan)
+
+    peaks = import_ic_peak_times(block)
+    table = annotations.assign(video_time=np.asarray(times, dtype=float))
+    table["sample_time"] = peaks[table["blink_id"].to_numpy(dtype=int)]
+    table.insert(0, "block", block)
+    return table.dropna(subset=["video_time", "sample_time"]).reset_index(drop=True)
+
+
+def _fit_camera_coefs(video_time, sample_time, cameras):
+    """Least-squares fit of a common slope with one intercept per camera."""
+    levels = sorted(set(cameras))
+    design = np.column_stack(
+        [video_time] + [(cameras == level).astype(float) for level in levels]
+    )
+    coef, *_ = np.linalg.lstsq(design, sample_time, rcond=None)
+    per_camera = dict(zip(levels, coef[1:]))
+    intercept = float(np.mean(list(per_camera.values())))
+    offsets = {level: float(value - intercept) for level, value in per_camera.items()}
+    return float(coef[0]), intercept, offsets
+
+
+def fit_with_camera_bias(table):
+    """Fit a common slope plus one annotation-bias intercept per camera.
+
+    The reported intercept is the mean of the per-camera intercepts, so the
+    mapping does not depend on which cameras happened to annotate most blinks.
+    """
+    video_time = table["video_time"].to_numpy(dtype=float)
+    sample_time = table["sample_time"].to_numpy(dtype=float)
+    cameras = table["camera"].to_numpy()
+    if len(np.unique(cameras)) < 2:
+        raise ValueError("At least two cameras are required for a camera model")
+
+    slope, intercept, offsets = _fit_camera_coefs(video_time, sample_time, cameras)
+    model = LinearRegression()
+    model.coef_ = np.array([slope])
+    model.intercept_ = intercept
+    model.n_features_in_ = 1
+
+    raw_ms = (sample_time - (slope * video_time + intercept)) * 1000.0
+    adjusted_ms = raw_ms - np.array([offsets[c] for c in cameras]) * 1000.0
+    camera_bias = pd.DataFrame({
+        "camera": list(offsets.keys()),
+        "bias_ms": [value * 1000.0 for value in offsets.values()],
+        "n": [int(np.sum(cameras == level)) for level in offsets.keys()],
+    }).sort_values("bias_ms").reset_index(drop=True)
+    metrics = {
+        "n_annotations": int(len(table)),
+        "n_blinks": int(table["blink_id"].nunique()),
+        "slope": slope,
+        "intercept_s": intercept,
+        "rmse_annotation_raw_ms": float(np.sqrt(np.mean(raw_ms ** 2))),
+        "rmse_annotation_ms": float(np.sqrt(np.mean(adjusted_ms ** 2))),
+        "camera_bias_span_ms": float((camera_bias["bias_ms"].max() -
+                                      camera_bias["bias_ms"].min())),
+        "camera_bias": camera_bias.to_dict(orient="records"),
+    }
+    return model, metrics
+
+
+def fit_frame_to_sample(block, fixed_fps=True, agg="mean"):
+    """Fit the frame-index to sample-time mapping and return ``(model, metrics)``.
+
+    ``model`` maps the time axis returned by :func:`frame_time` with the same
+    ``fixed_fps`` and ``agg`` onto ECoG time relative to ``sample_start``.
+    """
+    table = blink_table(block, fixed_fps=fixed_fps, agg=agg)
+    model, metrics = fit_with_camera_bias(table)
+    metrics.update({
+        "block": block,
+        "scheme": scheme_name(fixed_fps, agg),
+        "fixed_fps": bool(fixed_fps),
+        "aggregation": agg,
+        "cv_rmse_ms": cross_validate(table, agg, True),
+    })
+    return model, metrics
+
+
+def _aggregate(table, column, agg):
+    """Collapse annotations to one row per blink."""
+    aggregate = "median" if agg == "median" else "mean"
+    return table.groupby("blink_id").agg(
+        sample_time=("sample_time", "first"),
+        video_time=(column, aggregate),
+        n_cameras=("camera", "nunique"),
+    ).reset_index()
+
+
+def _camera_corrected_time(table, slope, offsets):
+    """Shift each annotation's video time by its camera's annotation bias."""
+    bias = table["camera"].map(lambda c: offsets.get(c, 0.0)).to_numpy(dtype=float)
+    return table["video_time"].to_numpy(dtype=float) + bias / slope
+
+
+def fit_pairs(video_time, sample_time):
+    """Fit ``sample_time = slope * video_time + intercept`` and return residuals."""
+    video_time = np.asarray(video_time, dtype=float).ravel()
+    sample_time = np.asarray(sample_time, dtype=float).ravel()
+    if len(video_time) < 3 or np.ptp(video_time) == 0:
+        raise ValueError("At least three distinct valid time pairs are required")
+
+    model = LinearRegression().fit(video_time.reshape(-1, 1), sample_time)
+    residual_ms = (sample_time - model.predict(video_time.reshape(-1, 1))) * 1000.0
+    sse = float(np.sum(residual_ms ** 2))
+    sxx = float(np.sum((video_time - video_time.mean()) ** 2))
+    metrics = {
+        "n_events": int(len(video_time)),
+        "slope": float(model.coef_[0]),
+        "slope_se": float(np.sqrt(sse / (len(video_time) - 2) / sxx)) if sxx > 0 else np.nan,
+        "slope_dev_ppm": float((model.coef_[0] - 1.0) * 1e6),
+        "intercept_s": float(model.intercept_),
+        "rmse_ms": float(np.sqrt(np.mean(residual_ms ** 2))),
+        "mae_ms": float(np.mean(np.abs(residual_ms))),
+        "max_abs_error_ms": float(np.max(np.abs(residual_ms))),
+    }
+    return model, metrics
+
+
+def cross_validate(table, agg, camera_corrected, n_splits=5, seed=0):
+    """Blink-level k-fold RMSE (ms) of the whole pairing and fitting pipeline."""
+    blinks = np.unique(table["blink_id"].to_numpy())
+    rng = np.random.default_rng(seed)
+    rng.shuffle(blinks)
+    errors = []
+    for test_ids in np.array_split(blinks, n_splits):
+        test = table["blink_id"].isin(test_ids).to_numpy()
+        train = ~test
+        if camera_corrected:
+            slope, _, offsets = _fit_camera_coefs(
+                table["video_time"].to_numpy(dtype=float)[train],
+                table["sample_time"].to_numpy(dtype=float)[train],
+                table["camera"].to_numpy()[train])
+            shifted = _camera_corrected_time(table, slope, offsets)
+        else:
+            shifted = table["video_time"].to_numpy(dtype=float)
+
+        tmp = table.assign(paired_time=shifted)
+        train_pairs = _aggregate(tmp[train], "paired_time", agg)
+        test_pairs = _aggregate(tmp[test], "paired_time", agg)
+        model, _ = fit_pairs(train_pairs["video_time"], train_pairs["sample_time"])
+        predicted = model.predict(test_pairs["video_time"].to_numpy().reshape(-1, 1))
+        errors.append(test_pairs["sample_time"].to_numpy() - predicted)
+    return float(np.sqrt(np.mean(np.concatenate(errors) ** 2)) * 1000.0)
+
+
+def within_blink_spread(block, fixed_fps=True, agg="mean"):
+    """Spread (ms) of the per-camera times of each blink seen by 2+ cameras."""
+    table = blink_table(block, fixed_fps=fixed_fps, agg=agg)
+    grouped = table.groupby("blink_id")["video_time"]
+    counts = grouped.count()
+    keep = counts.index[counts >= 2]
+    if len(keep) == 0:
+        return np.array([]), 0
+    spread_ms = ((grouped.max() - grouped.min()).loc[keep]).to_numpy(dtype=float) * 1000.0
+    return spread_ms, int(len(keep))
+
+
+def time_base_deviation(block, agg="mean"):
+    """Deviation of the timestamp time axis from its own best-fit straight line.
+
+    A free affine fit absorbs every linear component of the time axis, so this
+    deviation is the only part an ``fixed_fps`` axis cannot reproduce.
+    """
+    timeline = frame_time(block, fixed_fps=False, agg=agg)
+    rows = np.arange(len(timeline), dtype=float)
+    trend = np.polyfit(rows, timeline, 1)
+    deviation_ms = (timeline - np.polyval(trend, rows)) * 1000.0
+    frame_ms = 1000.0 / float(import_data_info(block, if_select=False)["fps"])
+    return {
+        "block": block,
+        "aggregation": agg,
+        "max_abs_dev_ms": float(np.max(np.abs(deviation_ms))),
+        "max_abs_dev_frames": float(np.max(np.abs(deviation_ms)) / frame_ms),
+        "std_dev_ms": float(np.std(deviation_ms)),
+        "frame_ms": frame_ms,
+    }
+
+
+def compare_schemes(blocks, n_splits=5, seed=0):
+    """Score the four schemes for each block, indexed by ``(block, scheme)``."""
+    rows = []
+    for block in blocks:
+        frame_ms = 1000.0 / float(import_data_info(block, if_select=False)["fps"])
+        for fixed_fps, agg in SCHEMES:
+            table = blink_table(block, fixed_fps=fixed_fps, agg=agg)
+            _, camera_metrics = fit_with_camera_bias(table)
+
+            offsets = {row["camera"]: row["bias_ms"] / 1000.0
+                       for row in camera_metrics["camera_bias"]}
+            corrected = table.assign(paired_time=_camera_corrected_time(
+                table, camera_metrics["slope"], offsets))
+            pairs = _aggregate(corrected, "paired_time", agg)
+            _, correction_metrics = fit_pairs(pairs["video_time"], pairs["sample_time"])
+
+            spread_ms, n_spread = within_blink_spread(block, fixed_fps=fixed_fps, agg=agg)
+            rows.append({
+                "block": block,
+                "scheme": scheme_name(fixed_fps, agg),
+                "n_blinks": camera_metrics["n_blinks"],
+                "n_multicam_blinks": n_spread,
+                "spread_median_ms": float(np.median(spread_ms)) if n_spread else np.nan,
+                "slope_dev_ppm": correction_metrics["slope_dev_ppm"],
+                "rmse_camera_ms": correction_metrics["rmse_ms"],
+                "rmse_camera_frames": correction_metrics["rmse_ms"] / frame_ms,
+                "rmse_annotation_ms": camera_metrics["rmse_annotation_ms"],
+                "camera_bias_span_ms": camera_metrics["camera_bias_span_ms"],
+                "cv_camera_ms": cross_validate(table, agg, True, n_splits, seed),
+            })
+    comparison = pd.DataFrame(rows)
+    comparison["cv_camera_frames"] = comparison["cv_camera_ms"] / comparison.apply(
+        lambda row: 1000.0 / float(import_data_info(row["block"], if_select=False)["fps"]),
+        axis=1)
+    return comparison.set_index(["block", "scheme"])
