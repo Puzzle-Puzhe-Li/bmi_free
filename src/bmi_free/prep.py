@@ -71,17 +71,16 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     """
     Fit an ICA on the raw data restricted to ``segment``.
 
-    The segment choice is expressed uniformly as annotations on a copy of the
-    raw object, and the fit is then restricted to the samples carrying no
-    'bad' annotation (MNE's ``reject_by_annotation`` mechanism):
+    All segments first restrict the fit to the sample window
+    ``[sample_start, sample_start + sample_duration]`` (everything outside is
+    annotated as bad). Within that window, the segment choice adds further
+    rejection:
 
-    - ``'muscle'`` : first annotate muscle artifacts (``BAD_muscle``) with
-      MNE's ``annotate_muscle_zscore``, then fit the no-bad samples.
-    - ``'clean'``  : fit the samples that carry no 'bad' annotation already
-      present on the raw object.
-    - ``'sample'`` : annotate everything outside the sample window
-      ``[sample_start, sample_start + sample_duration]`` as bad, then fit.
-    - ``'full'``   : fit the whole recording (no rejection).
+    - ``'muscle'`` : additionally annotate muscle artifacts (``BAD_muscle``)
+      with MNE's ``annotate_muscle_zscore`` and fit only the no-bad samples.
+    - ``'clean'``  : fit the sample-window samples that carry no 'bad'
+      annotation already present on the raw object.
+    - ``'sample'`` : fit the whole sample window (no additional rejection).
 
     Parameters
     ----------
@@ -91,12 +90,12 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
         Number of ICA components to fit.
     seed : int
         Random seed for the ICA.
-    segment : {'muscle', 'clean', 'sample', 'full'}
-        Which portion of the data to fit on (see above).
+    segment : {'muscle', 'clean', 'sample'}
+        Which portion of the sample window to fit on (see above).
     sample_start : float | None
         Reference time (seconds, relative to the raw's first sample) of the
-        sample window; used for ``segment='sample'``. If ``None``, it is
-        looked up from the raw's ``sample_start`` annotation; if absent, 0.
+        sample window. If ``None``, it is looked up from the raw's
+        ``sample_start`` annotation; if absent, 0.
     sample_duration : float
         Length of the sample window (seconds).
     muscle_threshold : float
@@ -128,8 +127,28 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
         progress("全局平均参考…")
     raw.set_eeg_reference('average', verbose='ERROR')
 
-    reject = True
+    # All segments first restrict the fit to the sample window: everything
+    # outside [sample_start, sample_start + sample_duration] is bad.
+    ss = sample_start
+    if ss is None:
+        ss = _sample_start_from_annotations(raw)
+    ss = 0.0 if ss is None else float(ss)
+    sfreq = raw.info['sfreq']
+    dur = raw.n_times / sfreq
+    spans = []
+    if ss > 0:
+        spans.append((0.0, ss))
+    end = ss + sample_duration
+    if end < dur:
+        spans.append((end, dur - end))
+    if spans:
+        annot = mne.Annotations(
+            onset=[s for s, _ in spans], duration=[d for _, d in spans],
+            description=['bad_segment'] * len(spans),
+            orig_time=raw.info.get('meas_date', None))
+        raw.set_annotations(raw.annotations + annot)
 
+    # Within the sample window, apply the segment-specific additional rejection.
     if segment == 'muscle':
         ch_types = raw.get_channel_types()
         ch_type = 'eeg' if 'eeg' in ch_types else None
@@ -139,28 +158,8 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
             raw, threshold=muscle_threshold, ch_type=ch_type,
             min_length_good=0.1, filter_freq=muscle_freq)
         raw.set_annotations(raw.annotations + annot_muscle)
-    elif segment == 'sample':
-        ss = sample_start
-        if ss is None:
-            ss = _sample_start_from_annotations(raw)
-        ss = 0.0 if ss is None else float(ss)
-        sfreq = raw.info['sfreq']
-        dur = raw.n_times / sfreq
-        spans = []
-        if ss > 0:
-            spans.append((0.0, ss))
-        end = ss + sample_duration
-        if end < dur:
-            spans.append((end, dur - end))
-        if spans:
-            annot = mne.Annotations(
-                onset=[s for s, _ in spans], duration=[d for _, d in spans],
-                description=['bad_segment'] * len(spans),
-                orig_time=raw.info.get('meas_date', None))
-            raw.set_annotations(raw.annotations + annot)
-    elif segment == 'full':
-        reject = False
-    # 'clean': nothing to add, rely on the bad annotations already present.
+    # 'clean': rely on the bad annotations already present (plus the sample-window ones).
+    # 'sample': no additional rejection beyond the sample window.
 
     fit_raw = raw
     if fit_sfreq is not None and raw.info['sfreq'] > fit_sfreq:
@@ -170,7 +169,7 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     if progress is not None:
         progress("ICA 拟合中…")
     ica = mne.preprocessing.ICA(n_components=n_components, random_state=seed)
-    ica.fit(fit_raw, picks=picks, reject_by_annotation=reject)
+    ica.fit(fit_raw, picks=picks, reject_by_annotation=True)
     return ica, raw
 
 
