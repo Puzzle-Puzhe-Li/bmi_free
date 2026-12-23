@@ -2,6 +2,8 @@
 import numpy as np
 import mne
 
+from bmi_free.io import import_elec_loc
+
 
 def bilateral_reref(raw):
     """
@@ -19,15 +21,117 @@ def bilateral_reref(raw):
     -------
     mne.io.Raw
         Re-referenced data, with the left and right hemispheres each
-        referenced to their own average.
+        referenced to their own average. The channel order of the input is
+        preserved.
     """
-    raw1 = raw.copy().pick_channels([ch for ch in raw.ch_names if 'L' in ch])
-    raw1.set_eeg_reference('average')
-    raw2 = raw.copy().pick_channels([ch for ch in raw.ch_names if 'R' in ch])
-    raw2.set_eeg_reference('average')
+    raw1 = raw.copy().pick([ch for ch in raw.ch_names if 'L' in ch])
+    raw1.set_eeg_reference('average', verbose=False)
+    raw2 = raw.copy().pick([ch for ch in raw.ch_names if 'R' in ch])
+    raw2.set_eeg_reference('average', verbose=False)
 
-    raw = raw1.add_channels([raw2])
-    return raw
+    return raw1.add_channels([raw2]).reorder_channels(raw.ch_names)
+
+
+def laplace_reref(raw):
+    """
+    Neighbor (Laplacian) re-referencing: subtract the mean of each channel's
+    neighbor list from the shared elec_loc table.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Raw ECoG data whose channel names match the elec_loc labels.
+
+    Returns
+    -------
+    mne.io.Raw
+        Re-referenced data. Channels without a neighbor entry are unchanged.
+    """
+    df = import_elec_loc()
+    labels = {str(label).strip().upper(): label for label in df.index}
+    picks = {str(ch).strip().upper(): i for i, ch in enumerate(raw.ch_names)}
+
+    source = raw.get_data()
+    data = source.copy()
+    for name, i in picks.items():
+        label = labels.get(name)
+        if label is None:
+            continue
+        references = df.at[label, 'reference']
+        if not isinstance(references, str):
+            continue
+        idx = [picks[r] for r in (r.strip().upper() for r in references.split())
+               if r in picks]
+        if idx:
+            data[i] = source[i] - source[idx].mean(axis=0)
+
+    return mne.io.RawArray(data, raw.info, copy=None, verbose=False)
+
+
+def rereference(raw, mode):
+    """
+    Re-reference Raw ECoG data.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Raw ECoG data.
+    mode : {'global', 'bilateral', 'neighbor'}
+        'global'    common average reference over all channels.
+        'bilateral' each hemisphere referenced to its own average.
+        'neighbor'  each channel referenced to its neighbor mean.
+
+    Returns
+    -------
+    mne.io.Raw
+        Re-referenced data, in the channel order of the input.
+    """
+    if mode == 'global':
+        return raw.copy().set_eeg_reference('average', verbose=False)
+    if mode == 'bilateral':
+        return bilateral_reref(raw)
+    if mode == 'neighbor':
+        return laplace_reref(raw)
+    raise ValueError(f"unknown reference mode: {mode}")
+
+
+def rereference_array(data, names, sfreq, mode):
+    """
+    Apply a Raw-based re-reference to a (n_channels, n_samples) µV array.
+
+    The array is wrapped into an in-memory EEG Raw, re-referenced with
+    `rereference`, and converted back to a float32 µV array in the original
+    channel order.
+
+    Parameters
+    ----------
+    data : numpy.ndarray
+        ECoG signal in µV, shape (n_channels, n_samples).
+    names : list of str
+        Channel names aligned with the rows of data.
+    sfreq : float
+        Sampling rate (Hz).
+    mode : {'global', 'bilateral', 'neighbor'}
+        Reference mode, see `rereference`.
+
+    Returns
+    -------
+    numpy.ndarray
+        Re-referenced signal (float32, µV), same shape as data.
+    """
+    ch_names = [str(name).strip() for name in names]
+    info = mne.create_info(ch_names, float(sfreq), ch_types='eeg', verbose=False)
+
+    values = np.array(data, dtype=np.float64)
+    values *= 1e-6                                   # µV -> V for the Raw object
+    raw = mne.io.RawArray(values, info, copy=None, verbose=False)
+
+    raw = rereference(raw, mode)
+    if raw.ch_names != ch_names:
+        raw.reorder_channels(ch_names)
+    out = raw.get_data()
+    out *= 1e6                                       # V -> µV
+    return out.astype(np.float32)
 
 
 def _data_picks(raw):
