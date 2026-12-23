@@ -1750,12 +1750,14 @@ def _main(argv=None):
     influence_mm = args.influence_mm
     pitch_deg = args.pitch_deg
     if interactive:
-        values = ask_values(
-            "Projection parameters",
-            [("pitch (deg)", pitch_deg), ("influence diameter (mm)", influence_mm)],
-        )
+        fields = [("pitch (deg)", pitch_deg)]
+        if range_mode == "influence":
+            fields.append(("influence diameter (mm)", influence_mm))
+        values = ask_values("Projection parameters", fields)
         if values:
-            pitch_deg, influence_mm = values
+            pitch_deg = values[0]
+            if range_mode == "influence":
+                influence_mm = values[1]
 
     boundary_idx = None
     if args.boundary:
