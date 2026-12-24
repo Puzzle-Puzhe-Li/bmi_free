@@ -32,6 +32,7 @@ import pandas as pd
 from matplotlib import colormaps
 from sklearn.linear_model import LinearRegression
 
+from bmi_free.annot import get_blink_times
 from bmi_free.io import (
     get_blink_workspace_path,
     get_block_raw_path,
@@ -94,10 +95,12 @@ def import_blink_annotations(block):
 
 
 def import_ic_peak_times(block):
-    """Return IC peak times (s, on the ECoG timeline) indexed by blink_id."""
-    path = get_path("ecog") / "ica" / block / f"ica_{block}_blink.csv"
-    df = pd.read_csv(path, encoding="utf-8-sig")
-    return pd.to_numeric(df["sample_time"], errors="coerce").to_numpy(dtype=float)
+    """Return IC peak times (s, on the ECoG timeline) indexed by blink_id.
+
+    Blink onsets live in the global annotation table; their row order is the
+    blink_id that the annotation workspace and the fitted model refer to.
+    """
+    return np.asarray(get_blink_times(block), dtype=float)
 
 
 def frame_time(block, fixed_fps=True, agg="mean"):

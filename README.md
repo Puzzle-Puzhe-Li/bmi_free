@@ -48,9 +48,10 @@ Conventions:
   sample window.
 - All other rows (ECoG bad segments, ICA blink markers, involvement, kinematics
   bad spans, peak times) store `onset` on the same ECoG timeline. Derived files
-  (`kinematics_global/local_<block>.csv`, `pos_<block>.csv`, `ica_<block>_blink.csv`,
-  `peak_times_*.csv`) have been migrated to this axis, so readers use their
-  times directly without any offset.
+  (`kinematics_global/local_<block>.csv`, `pos_<block>.csv`, `peak_times_*.csv`)
+  have been migrated to this axis, so readers use their times directly without
+  any offset. Blink onsets are read back from the annotation table, not from a
+  separate CSV.
 - The `video_recording` onset/duration and the processing window come from
   `bmi_free.annot.get_video_recording` / `set_video_recording`.
 
