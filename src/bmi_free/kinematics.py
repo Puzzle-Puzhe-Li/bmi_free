@@ -48,7 +48,8 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import Akima1DInterpolator
 
-from bmi_free.annot import ANNOT_COLUMNS, get_video_recording
+from bmi_free.annot import (ANNOT_COLUMNS, ANNOT_KIND_MISS, get_annots_path,
+                            get_video_recording, read_annots, write_annots)
 from bmi_free.io import import_coor, path
 from bmi_free.sync import frame_time, load_sync_model
 
@@ -862,7 +863,7 @@ MISS_PAD_FRAMES = 1                # frames added on both sides of every gap
 
 def miss_spans_path(block: str):
     """Path of the derived per-keypoint ``bad_miss`` table of a block."""
-    return path['movement'] / 'kinematics' / f'miss_{block}.csv'
+    return get_annots_path(block, ANNOT_KIND_MISS)
 
 
 def _pad_mask(mask: np.ndarray, pad: int) -> np.ndarray:
@@ -943,9 +944,9 @@ def save_miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> dict:
     """
     Compute and store the per-keypoint ``bad_miss`` spans of a block.
 
-    The spans are derived from the camera counts, so they are written to their
-    own CSV next to the kinematics tables instead of the annotation table,
-    which keeps only curated annotations. An existing file is replaced.
+    The spans are derived from the camera counts, so they get their own table
+    (`ANNOT_KIND_MISS`) instead of the curated annotation table. An existing
+    table is replaced.
 
     Parameters
     ----------
@@ -960,14 +961,12 @@ def save_miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> dict:
         Row counts per type, keypoint count and the output path.
     """
     spans = miss_spans(block, pad=pad)
-    out_path = miss_spans_path(block)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    spans.to_csv(out_path, index=False, encoding='utf-8-sig')
+    write_annots(block, spans, ANNOT_KIND_MISS)
     return dict(block=block, pad=pad,
                 n_global=int((spans['type'] == 'global_vel').sum()),
                 n_local=int((spans['type'] == 'local_vel').sum()),
                 n_keypoints=int(spans['channel'].nunique()),
-                path=out_path)
+                path=miss_spans_path(block))
 
 
 def import_miss_spans(block: str) -> pd.DataFrame:
@@ -985,8 +984,5 @@ def import_miss_spans(block: str) -> pd.DataFrame:
         Rows with the columns of `ANNOT_COLUMNS`; empty when the table has not
         been computed yet.
     """
-    file = miss_spans_path(block)
-    if not file.exists():
-        return pd.DataFrame(columns=ANNOT_COLUMNS)
-    return pd.read_csv(file, encoding='utf-8-sig')
+    return read_annots(block, ANNOT_KIND_MISS)
 
