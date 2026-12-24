@@ -142,27 +142,23 @@ def _data_picks(raw):
     return picks
 
 
-def _sample_start_from_annotations(raw):
-    """Onset (s, relative to the first sample) of the 'sample_start' annotation, or None."""
-    key = 'sample_start'
-    hits = [float(o) for o, d in zip(raw.annotations.onset, raw.annotations.description)
-            if key in str(d).lower()]
-    return min(hits) if hits else None
-
-
-def _blink_thresh(sig, sfreq, n_std=3.0):
-    """Robust blink-detection threshold.
-
-    ``find_eog_events`` defaults its threshold to ``(max - min) / 4`` of the
-    filtered EOG signal, which a single large artifact can inflate.  Instead,
-    use a median-absolute-deviation estimate of the 1-10 Hz filtered signal so
-    the threshold tracks the baseline noise rather than the outliers.
-    """
-    filt = mne.filter.filter_data(
+def _blink_bandpass(sig, sfreq):
+    """1-10 Hz band-pass used to score blinks (the filter of ``find_eog_events``)."""
+    return mne.filter.filter_data(
         sig, sfreq, 1.0, 10.0, filter_length='10s',
         l_trans_bandwidth=0.5, h_trans_bandwidth=0.5,
         phase='zero-double', fir_window='hann', fir_design='firwin2',
         verbose=False)
+
+
+def _mad_thresh(filt, n_std=3.0):
+    """Robust blink-detection threshold from a band-passed blink signal.
+
+    ``find_eog_events`` defaults its threshold to ``(max - min) / 4`` of the
+    filtered signal, which a single large artifact can inflate.  Instead, use a
+    median-absolute-deviation estimate so the threshold tracks the baseline
+    noise rather than the outliers.
+    """
     med = float(np.median(filt))
     mad = float(np.median(np.abs(filt - med)))
     return max(n_std * 1.4826 * mad, 1e-12)
@@ -198,24 +194,24 @@ def preprocess_ica_raw(raw, progress=None):
     return raw
 
 
-def annotate_ica_segments(raw, segment='muscle', sample_start=None,
-                          sample_duration=1800.0, muscle_threshold=4.0,
-                          muscle_freq=(110.0, 140.0), sample_start_fallback=0.0,
+def annotate_ica_segments(raw, segment='muscle', window_start=None,
+                          window_duration=1800.0, muscle_threshold=4.0,
+                          muscle_freq=(110.0, 140.0), window_start_fallback=0.0,
                           progress=None):
     """
     Annotate the samples of a preprocessed raw that must be excluded from an
     ICA fit.
 
-    All segments first restrict the fit to the sample window
-    ``[sample_start, sample_start + sample_duration]`` (everything outside is
+    All segments first restrict the fit to the analysis window
+    ``[window_start, window_start + window_duration]`` (everything outside is
     annotated as bad). Within that window, the segment choice adds further
     rejection:
 
     - ``'muscle'`` : additionally annotate muscle artifacts (``BAD_muscle``)
       with MNE's ``annotate_muscle_zscore`` and fit only the no-bad samples.
-    - ``'clean'``  : fit the sample-window samples that carry no 'bad'
-      annotation already present on the raw object.
-    - ``'sample'`` : fit the whole sample window (no additional rejection).
+    - ``'clean'``  : fit the window samples that carry no 'bad' annotation
+      already present on the raw object.
+    - ``'sample'`` : fit the whole analysis window (no additional rejection).
 
     Parameters
     ----------
@@ -223,20 +219,18 @@ def annotate_ica_segments(raw, segment='muscle', sample_start=None,
         Preprocessed raw data, see `preprocess_ica_raw`. Annotations are added
         in place.
     segment : {'muscle', 'clean', 'sample'}
-        Which portion of the sample window to fit on (see above).
-    sample_start : float | None
-        Reference time (seconds, relative to the raw's first sample) of the
-        sample window. If ``None``, it is looked up from the raw's
-        ``sample_start`` annotation; if absent, ``sample_start_fallback``.
-    sample_duration : float
-        Length of the sample window (seconds).
+        Which portion of the analysis window to fit on (see above).
+    window_start : float | None
+        Start of the analysis window (seconds, relative to the raw's first
+        sample). If ``None``, ``window_start_fallback`` is used.
+    window_duration : float
+        Length of the analysis window (seconds).
     muscle_threshold : float
         Z-score threshold for the muscle-artifact detector.
     muscle_freq : tuple
         (low, high) band-pass frequencies (Hz) for muscle-artifact scoring.
-    sample_start_fallback : float
-        Sample window start (seconds) used when neither ``sample_start`` nor
-        the raw's annotation provides one.
+    window_start_fallback : float
+        Window start (seconds) used when ``window_start`` is ``None``.
     progress : callable | None
         Optional callback ``progress(message: str)`` invoked at each long stage.
 
@@ -245,16 +239,14 @@ def annotate_ica_segments(raw, segment='muscle', sample_start=None,
     mne.io.Raw
         The annotated raw (same object as the input).
     """
-    ss = sample_start
-    if ss is None:
-        ss = _sample_start_from_annotations(raw)
-    ss = float(sample_start_fallback if ss is None else ss)
+    ws = window_start_fallback if window_start is None else window_start
+    ws = float(ws)
     sfreq = raw.info['sfreq']
     dur = raw.n_times / sfreq
     spans = []
-    if ss > 0:
-        spans.append((0.0, ss))
-    end = ss + sample_duration
+    if ws > 0:
+        spans.append((0.0, ws))
+    end = ws + window_duration
     if end < dur:
         spans.append((end, dur - end))
     if spans:
@@ -264,7 +256,7 @@ def annotate_ica_segments(raw, segment='muscle', sample_start=None,
             orig_time=raw.info.get('meas_date', None))
         raw.set_annotations(raw.annotations + annot)
 
-    # Within the sample window, apply the segment-specific additional rejection.
+    # Within the analysis window, apply the segment-specific additional rejection.
     if segment == 'muscle':
         ch_types = raw.get_channel_types()
         ch_type = 'eeg' if 'eeg' in ch_types else None
@@ -320,7 +312,7 @@ def _ica_fit_samples(raw, fit_sfreq=None):
 
 
 def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
-                sample_start=None, sample_duration=1800.0,
+                window_start=None, window_duration=1800.0,
                 muscle_threshold=4.0, muscle_freq=(110.0, 140.0),
                 progress=None, fit_sfreq=None):
     """
@@ -339,13 +331,12 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     seed : int
         Random seed for the ICA.
     segment : {'muscle', 'clean', 'sample'}
-        Which portion of the sample window to fit on.
-    sample_start : float | None
-        Reference time (seconds, relative to the raw's first sample) of the
-        sample window. If ``None``, it is looked up from the raw's
-        ``sample_start`` annotation; if absent, 0.
-    sample_duration : float
-        Length of the sample window (seconds).
+        Which portion of the analysis window to fit on.
+    window_start : float | None
+        Start of the analysis window (seconds, relative to the raw's first
+        sample). If ``None``, 0.
+    window_duration : float
+        Length of the analysis window (seconds).
     muscle_threshold : float
         Z-score threshold for the muscle-artifact detector.
     muscle_freq : tuple
@@ -366,8 +357,8 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     """
     raw = preprocess_ica_raw(raw, progress=progress)
     raw = annotate_ica_segments(
-        raw, segment=segment, sample_start=sample_start,
-        sample_duration=sample_duration, muscle_threshold=muscle_threshold,
+        raw, segment=segment, window_start=window_start,
+        window_duration=window_duration, muscle_threshold=muscle_threshold,
         muscle_freq=muscle_freq, progress=progress)
     picks = _data_picks(raw)
 
@@ -383,11 +374,11 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     return ica, raw
 
 
-def prepare_ica_session(raw_paths, sample_starts=None, n_components=10, seed=0,
-                        segment='muscle', sample_duration=1800.0,
+def prepare_ica_session(raw_paths, window_starts=None, n_components=10, seed=0,
+                        segment='muscle', window_duration=1800.0,
                         muscle_threshold=4.0, muscle_freq=(110.0, 140.0),
-                        fit_sfreq=None, sample_start_fallback=0.0,
-                        progress=None):
+                        fit_sfreq=None, window_start_fallback=0.0,
+                        window_durations=None, progress=None):
     """
     Fit one ICA shared by all blocks of a session.
 
@@ -400,21 +391,25 @@ def prepare_ica_session(raw_paths, sample_starts=None, n_components=10, seed=0,
     ----------
     raw_paths : dict
         Block id -> raw BDF path, in the order the blocks are fitted.
-    sample_starts : dict | None
-        Block id -> sample window start (seconds, relative to the block's first
-        sample). A missing or ``None`` entry falls back to the block's own
-        ``sample_start`` annotation, then ``sample_start_fallback``.
+    window_starts : dict | None
+        Block id -> analysis window start (seconds, relative to the block's
+        first sample). A missing or ``None`` entry falls back to
+        ``window_start_fallback``.
     n_components : int
         Number of ICA components to fit.
     seed : int
         Random seed for the ICA.
-    segment, sample_duration, muscle_threshold, muscle_freq
-        See `annotate_ica_segments`.
+    segment, window_duration, muscle_threshold, muscle_freq
+        See `annotate_ica_segments`. ``window_duration`` is used for every
+        block that has no entry in ``window_durations``.
     fit_sfreq : float | None
         If set and above the blocks' sampling rate, each block is downsampled
         for the fit only.
-    sample_start_fallback : float
-        Sample window start (seconds) used when no other source provides one.
+    window_start_fallback : float
+        Window start (seconds) used when no other source provides one.
+    window_durations : dict | None
+        Block id -> analysis window length (seconds), overriding
+        ``window_duration`` for that block.
     progress : callable | None
         Optional callback ``progress(message: str)`` invoked at each long stage.
 
@@ -426,7 +421,8 @@ def prepare_ica_session(raw_paths, sample_starts=None, n_components=10, seed=0,
     blocks = list(raw_paths)
     if not blocks:
         raise ValueError('prepare_ica_session: no block to fit')
-    sample_starts = sample_starts or {}
+    window_starts = window_starts or {}
+    window_durations = window_durations or {}
 
     parts, sfreq, ch_names, ch_types = [], None, None, None
     for block in blocks:
@@ -436,10 +432,11 @@ def prepare_ica_session(raw_paths, sample_starts=None, n_components=10, seed=0,
                                   verbose='ERROR')
         raw = preprocess_ica_raw(raw, progress=progress)
         raw = annotate_ica_segments(
-            raw, segment=segment, sample_start=sample_starts.get(block),
-            sample_duration=sample_duration, muscle_threshold=muscle_threshold,
+            raw, segment=segment, window_start=window_starts.get(block),
+            window_duration=window_durations.get(block, window_duration),
+            muscle_threshold=muscle_threshold,
             muscle_freq=muscle_freq,
-            sample_start_fallback=sample_start_fallback, progress=progress)
+            window_start_fallback=window_start_fallback, progress=progress)
 
         data_names = [raw.ch_names[i] for i in _data_picks(raw)]
         if ch_names is None:
@@ -468,14 +465,13 @@ def prepare_ica_session(raw_paths, sample_starts=None, n_components=10, seed=0,
     return ica
 
 
-def find_blink_time_from_component(ica, raw, blink_ic, sample_start=None,
+def find_blink_time_from_component(ica, raw, blink_ic, t_origin=0.0,
                                    thresh=None):
     """
     Detect blink times from a single ICA component's source.
 
     Applies the ICA to the whole recording, runs MNE's ``find_eog_events`` on
-    the chosen component and returns the blink times relative to
-    ``sample_start``.
+    the chosen component and returns the blink times on the ECoG timeline.
 
     Parameters
     ----------
@@ -485,30 +481,42 @@ def find_blink_time_from_component(ica, raw, blink_ic, sample_start=None,
         Raw data the ICA was fitted on (used to compute the sources).
     blink_ic : str
         Channel name of the blink component (e.g. ``'ICA009'``).
-    sample_start : float | None
-        Reference time (seconds, relative to the raw's first sample) from
-        which the returned blink times are measured. If ``None``, it is looked
-        up from the raw's ``sample_start`` annotation; if absent, 0.
+    t_origin : float
+        Time origin (seconds, relative to the raw's first sample) subtracted
+        from the returned blink times. Keep 0 to return times on the ECoG
+        timeline (origin = first sample).
     thresh : float | None
-        Detection threshold for ``find_eog_events``. If ``None``, a robust
+        Detection threshold for ``peak_finder``. If ``None``, a robust
         MAD-based estimate of the 1-10 Hz filtered signal is used.
 
     Returns
     -------
     np.ndarray
-        Sorted blink times in seconds, relative to ``sample_start``.
+        Sorted blink times in seconds, measured from ``t_origin``.
     """
     sources = ica.get_sources(raw)
-    return find_blink_time_from_sources(sources, blink_ic, sample_start, thresh)
+    return find_blink_time_from_sources(sources, blink_ic, t_origin, thresh)
 
 
-def find_blink_time_from_sources(sources, blink_ic, sample_start=None,
-                                 thresh=None):
+def find_blink_time_from_sources(sources, blink_ic, t_origin=0.0,
+                                 thresh=None, polarity='auto'):
     """Detect blink times from an already-computed ICA sources object.
 
     Equivalent to ``find_blink_time_from_component`` but takes the ICA sources
     directly (for example read back from the exported sources BDF) instead of
     recomputing them from a fitted ICA and a raw recording.
+
+    Bad segments already annotated on ``sources`` are left out of the
+    detection: the signal is read with ``reject_by_annotation='omit'``, so
+    neither the threshold, nor the polarity, nor the events are biased by them.
+
+    ``find_eog_events`` fixes the blink polarity once, from the larger of
+    |max| and |min| of the filtered trace, and then searches peaks of that
+    polarity only. A single large artifact of the opposite sign can therefore
+    flip the whole recording to the wrong polarity and hide the real blinks.
+    This function decides the polarity itself and calls MNE's ``peak_finder``
+    -- the peak search that ``find_eog_events`` uses internally -- with that
+    ``extrema``, keeping the same 1-10 Hz filter and threshold.
 
     Parameters
     ----------
@@ -516,31 +524,42 @@ def find_blink_time_from_sources(sources, blink_ic, sample_start=None,
         ICA sources, one channel per component.
     blink_ic : str
         Channel name of the blink component (e.g. ``'ICA009'``).
-    sample_start : float | None
-        Reference time (seconds, relative to the first sample) from which the
-        returned blink times are measured. If ``None``, it is looked up from
-        the ``sample_start`` annotation; if absent, 0.
+    t_origin : float
+        Time origin (seconds, relative to the first sample) subtracted from the
+        returned blink times. Keep 0 to return times on the ECoG timeline.
     thresh : float | None
-        Detection threshold for ``find_eog_events``. If ``None``, a robust
+        Detection threshold for ``peak_finder``. If ``None``, a robust
         MAD-based estimate of the 1-10 Hz filtered signal is used.
+    polarity : {'auto', 'positive', 'negative'}
+        Polarity of the blink peaks. ``'auto'`` takes the larger robust tail
+        (0.5 and 99.5 percentiles) of the filtered blink signal, which ignores
+        isolated artifacts.
 
     Returns
     -------
     np.ndarray
-        Sorted blink times in seconds, relative to ``sample_start``.
+        Sorted blink times in seconds, measured from ``t_origin``.
     """
     sfreq = sources.info['sfreq']
     first_samp = sources.first_samp
 
-    sig = sources.get_data(picks=blink_ic)[0]
-    th = _blink_thresh(sig, sfreq) if thresh is None else float(thresh)
-    ev = mne.preprocessing.find_eog_events(
-        sources, ch_name=blink_ic, reject_by_annotation=True,
-        thresh=th, verbose='ERROR')
-    times = (ev[:, 0].astype(float) - first_samp) / sfreq
+    sig, times = sources.get_data(picks=blink_ic, reject_by_annotation='omit',
+                                  return_times=True)
+    filt = _blink_bandpass(sig[0], sfreq)
+    th = _mad_thresh(filt) if thresh is None else float(thresh)
 
-    ss = sample_start
-    if ss is None:
-        ss = _sample_start_from_annotations(sources)
-    ss = 0.0 if ss is None else float(ss)
-    return np.sort(times - ss)
+    lo, hi = np.percentile(filt, [0.5, 99.5])
+    if polarity == 'positive':
+        want = 1
+    elif polarity == 'negative':
+        want = -1
+    elif polarity == 'auto':
+        want = 1 if abs(hi) >= abs(lo) else -1
+    else:
+        raise ValueError(f"unknown blink polarity: {polarity}")
+
+    peaks, _ = mne.preprocessing.peak_finder(filt, th, extrema=want,
+                                             verbose='ERROR')
+    samples = np.round(times[peaks] * sfreq + first_samp).astype(int)
+    blink = (samples - first_samp) / sfreq
+    return np.sort(blink - float(t_origin))

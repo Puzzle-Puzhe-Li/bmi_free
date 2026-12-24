@@ -14,7 +14,45 @@ Common domain terms used consistently across the project.
 | keypoint | A labeled body landmark (e.g., `Nose`, `Wrist(L)`) whose 3D position is tracked; the DLC-equivalent term is `bodypart`. |
 | channel | Label of an ECoG channel, e.g., `L11` or `R11`. |
 | electrode | A single recording contact on the ECoG array. |
-| `sample_start` | Time zero of a block (seconds on the raw acquisition BDF timeline), calibrated in the browser and stored in the `sample_start` column of `data_info.csv`; all other annotated time variables of a block are expressed relative to it. |
+| `video_recording` | Anchor (annotation type `config`) of the video recording on the block's ECoG timeline: `onset` = video frame 0, `duration` = video length. |
+
+## Timeline definition
+
+The whole workspace uses a single timeline: **seconds measured from the first
+sample of the raw acquisition (BDF) recording**. There is no separate
+sample-window origin. The global annotation table
+(`data/annots/annots_<block>.csv`) is the source of truth; every row stores its
+`onset` and `duration` on this ECoG timeline.
+
+The only timeline anchor is the video recording:
+
+| Type | Description | Onset | Duration |
+| --- | --- | --- | --- |
+| `config` | `video_recording` | video frame 0 on the ECoG timeline | length of the video recording (s) |
+
+How the anchor is obtained:
+
+- **Before synchronization** the onset is the acquisition clock: the data_info
+  `start_time` minus the BDF start datetime (the two are real datetimes). The
+  duration is the grid-layout video file length (frame count / fps).
+- **After synchronization** the video↔ECoG model
+  (`sample_time = slope * video_time + intercept`) corrects the anchor: the
+  onset becomes the model intercept (video frame 0 on the ECoG timeline) and
+  the duration becomes `slope * video_duration`. The browser rewrites the
+  `video_recording` row accordingly.
+
+Conventions:
+
+- The analysis window for ICA fitting and blink detection is the video
+  recording window `[onset, onset + duration]`; it replaces the former 30-minute
+  sample window.
+- All other rows (ECoG bad segments, ICA blink markers, involvement, kinematics
+  bad spans, peak times) store `onset` on the same ECoG timeline. Derived files
+  (`kinematics_global/local_<block>.csv`, `pos_<block>.csv`, `ica_<block>_blink.csv`,
+  `peak_times_*.csv`) have been migrated to this axis, so readers use their
+  times directly without any offset.
+- The `video_recording` onset/duration and the processing window come from
+  `bmi_free.annot.get_video_recording` / `set_video_recording`.
 
 ## Preprocessing pipeline
 
@@ -22,10 +60,10 @@ The workflow for turning a raw block into a preprocessed dataset:
 
 1. Open the raw EEG recording.
 2. Open the multiview video.
-3. Set `sample_start` (time zero on the EEG timeline).
-4. Detect blink times (automatic ICA-based detection on the raw EEG).
+3. Establish the `video_recording` anchor (acquisition clock before sync, model-corrected after sync).
+4. Detect blink times (automatic ICA-based detection over the video-recording window).
 5. Annotate blink frames.
-6. Sync the video to the EEG using the blink frames.
+6. Sync the video to the EEG using the blink frames (this rewrites the `video_recording` anchor).
 7. Compute global and local kinematics.
 8. Annotate involvement / behavior types.
 9. Repeat n times: ICA + nearby re-referencing, manually mark bad segments, remove bad segments.

@@ -94,7 +94,7 @@ def import_blink_annotations(block):
 
 
 def import_ic_peak_times(block):
-    """Return IC peak times (s, relative to sample_start) indexed by blink_id."""
+    """Return IC peak times (s, on the ECoG timeline) indexed by blink_id."""
     path = get_path("ecog") / "ica" / block / f"ica_{block}_blink.csv"
     df = pd.read_csv(path, encoding="utf-8-sig")
     return pd.to_numeric(df["sample_time"], errors="coerce").to_numpy(dtype=float)
@@ -211,7 +211,8 @@ def fit_frame_to_sample(block, fixed_fps=True, agg="mean"):
     """Fit the frame-index to sample-time mapping and return ``(model, metrics)``.
 
     ``model`` maps the time axis returned by :func:`frame_time` with the same
-    ``fixed_fps`` and ``agg`` onto ECoG time relative to ``sample_start``.
+    ``fixed_fps`` and ``agg`` onto ECoG time (origin = first sample of the raw
+    recording).
     """
     table = blink_table(block, fixed_fps=fixed_fps, agg=agg)
     model, metrics = fit_with_camera_bias(table)
