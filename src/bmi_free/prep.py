@@ -294,7 +294,7 @@ def preprocess_ecog(raw, l_freq=1.0, h_freq=None, notch=None, ica=None,
 def annotate_ica_segments(raw, segment='muscle', window_start=None,
                           window_duration=1800.0, muscle_threshold=4.0,
                           muscle_freq=(110.0, 140.0), window_start_fallback=0.0,
-                          progress=None):
+                          progress=None, bad_spans=None):
     """
     Annotate the samples of a preprocessed raw that must be excluded from an
     ICA fit.
@@ -307,7 +307,7 @@ def annotate_ica_segments(raw, segment='muscle', window_start=None,
     - ``'muscle'`` : additionally annotate muscle artifacts (``BAD_muscle``)
       with MNE's ``annotate_muscle_zscore`` and fit only the no-bad samples.
     - ``'clean'``  : fit the window samples that carry no 'bad' annotation
-      already present on the raw object.
+      already present on the raw object or in ``bad_spans``.
     - ``'sample'`` : fit the whole analysis window (no additional rejection).
 
     Parameters
@@ -330,6 +330,10 @@ def annotate_ica_segments(raw, segment='muscle', window_start=None,
         Window start (seconds) used when ``window_start`` is ``None``.
     progress : callable | None
         Optional callback ``progress(message: str)`` invoked at each long stage.
+    bad_spans : list of (float, float) | None
+        Bad segments of the block (seconds, relative to the raw's first
+        sample), typically read from the block's ECoG annotation table. They
+        are annotated as ``bad_ecog`` so ``'clean'`` leaves them out.
 
     Returns
     -------
@@ -346,10 +350,19 @@ def annotate_ica_segments(raw, segment='muscle', window_start=None,
     end = ws + window_duration
     if end < dur:
         spans.append((end, dur - end))
-    if spans:
+    bad = []
+    for a, b in (bad_spans or []):
+        a, b = max(float(a), 0.0), min(float(b), dur)
+        if b > a:
+            bad.append((a, b))
+    rows = ([(s, d, 'bad_segment') for s, d in spans]
+            + [(s, e - s, 'bad_ecog') for s, e in bad])
+    if bad and progress is not None:
+        progress(f"标记 {len(bad)} 个 bad 段（共 {sum(e - s for s, e in bad):.1f} s）")
+    if rows:
         annot = mne.Annotations(
-            onset=[s for s, _ in spans], duration=[d for _, d in spans],
-            description=['bad_segment'] * len(spans),
+            onset=[r[0] for r in rows], duration=[r[1] for r in rows],
+            description=[r[2] for r in rows],
             orig_time=raw.info.get('meas_date', None))
         raw.set_annotations(raw.annotations + annot)
 
@@ -411,7 +424,7 @@ def _ica_fit_samples(raw, fit_sfreq=None):
 def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
                 window_start=None, window_duration=1800.0,
                 muscle_threshold=4.0, muscle_freq=(110.0, 140.0),
-                progress=None, fit_sfreq=None):
+                progress=None, fit_sfreq=None, bad_spans=None):
     """
     Fit an ICA on the raw data restricted to ``segment``.
 
@@ -444,6 +457,9 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
         If set and above the raw sampling rate, downsample a copy for the ICA
         fit only (the returned ``raw`` keeps its original rate). Speeds up the
         fit at negligible cost for low-frequency artifact components.
+    bad_spans : list of (float, float) | None
+        The block's bad segments (seconds, relative to the raw's first sample),
+        left out of a ``'clean'`` fit.
 
     Returns
     -------
@@ -456,7 +472,7 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     raw = annotate_ica_segments(
         raw, segment=segment, window_start=window_start,
         window_duration=window_duration, muscle_threshold=muscle_threshold,
-        muscle_freq=muscle_freq, progress=progress)
+        muscle_freq=muscle_freq, progress=progress, bad_spans=bad_spans)
     picks = _data_picks(raw)
 
     fit_raw = raw
@@ -475,7 +491,7 @@ def prepare_ica_session(raw_paths, window_starts=None, n_components=10, seed=0,
                         segment='muscle', window_duration=1800.0,
                         muscle_threshold=4.0, muscle_freq=(110.0, 140.0),
                         fit_sfreq=None, window_start_fallback=0.0,
-                        window_durations=None, progress=None):
+                        window_durations=None, progress=None, bad_spans=None):
     """
     Fit one ICA shared by all blocks of a session.
 
@@ -507,6 +523,9 @@ def prepare_ica_session(raw_paths, window_starts=None, n_components=10, seed=0,
     window_durations : dict | None
         Block id -> analysis window length (seconds), overriding
         ``window_duration`` for that block.
+    bad_spans : dict | None
+        Block id -> bad segments (seconds, relative to that block's first
+        sample), left out of a ``'clean'`` fit.
     progress : callable | None
         Optional callback ``progress(message: str)`` invoked at each long stage.
 
@@ -533,7 +552,8 @@ def prepare_ica_session(raw_paths, window_starts=None, n_components=10, seed=0,
             window_duration=window_durations.get(block, window_duration),
             muscle_threshold=muscle_threshold,
             muscle_freq=muscle_freq,
-            window_start_fallback=window_start_fallback, progress=progress)
+            window_start_fallback=window_start_fallback, progress=progress,
+            bad_spans=(bad_spans or {}).get(block))
 
         data_names = [raw.ch_names[i] for i in _data_picks(raw)]
         if ch_names is None:
