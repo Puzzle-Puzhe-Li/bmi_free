@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 import inspect
 from pathlib import Path
@@ -28,6 +29,27 @@ import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 from matplotlib.colors import Normalize
 from itertools import product, combinations
+
+
+KEYPOINT_ABBREVIATIONS = {'Shoulder': 'Shldr'}    # long keypoint names, shortened for narrow labels
+
+
+def keypoint_label(name):
+    """Display label of a keypoint, e.g. ``'Shoulder(L)'`` becomes ``'Shldr. (L)'``.
+
+    Abbreviated names end with a dot, and the side suffix is separated by a
+    space. Call it wherever a keypoint name is shown to the user; data lookups
+    keep the raw name.
+    """
+    text = str(name).strip()
+    for full, short in KEYPOINT_ABBREVIATIONS.items():
+        if text.lower().startswith(full.lower()):
+            text = short + '.' + text[len(full):]
+            break
+    match = re.match(r'^(.*?)\s*\(([^)]*)\)$', text)
+    if match:
+        text = f'{match.group(1)} ({match.group(2)})'
+    return text
 
 
 def plot_cube_faces(data, cmap='viridis', vmin=None, vmax=None,
