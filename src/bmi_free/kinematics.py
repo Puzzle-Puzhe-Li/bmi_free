@@ -858,7 +858,7 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
 # ─────────────────────────────────────────────────────────────────────────────
 MISS_DESCRIPTION = 'bad_miss'      # description of a tracking gap
 MISS_MIN_CAMERAS = 2               # fewer cameras than this counts as a miss
-MISS_PAD_FRAMES = 1                # frames added on both sides of every gap
+MISS_PAD_FRAMES = 5                # frames added on both sides of every gap
 
 
 def miss_spans_path(block: str):
@@ -899,8 +899,9 @@ def miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> pd.DataFrame:
     Per-keypoint tracking gaps of a block.
 
     A frame is a miss for a keypoint when fewer than `MISS_MIN_CAMERAS` cameras
-    saw it. Each gap is padded by ``pad`` frames on both sides, because the
-    differentiation and the angle computation reach one frame back.
+    saw it. Each gap is padded by ``pad`` frames on both sides, so a marker is
+    wide enough to see and covers the differentiation / angle window. Gaps that
+    end up touching or overlapping are merged into one span.
 
     Global kinematics has one row set per tracked keypoint. A local quantity is
     built from several keypoints, so its rows use the union of their gaps (see
