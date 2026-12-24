@@ -899,9 +899,10 @@ def miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> pd.DataFrame:
     Per-keypoint tracking gaps of a block.
 
     A frame is a miss for a keypoint when fewer than `MISS_MIN_CAMERAS` cameras
-    saw it. Each gap is padded by ``pad`` frames on both sides, so a marker is
-    wide enough to see and covers the differentiation / angle window. Gaps that
-    end up touching or overlapping are merged into one span.
+    saw it, or when one of its coordinates is missing. Each gap is padded by
+    ``pad`` frames on both sides, so a marker is wide enough to see and covers
+    the differentiation / angle window. Gaps that end up touching or overlapping
+    are merged into one span.
 
     Global kinematics has one row set per tracked keypoint. A local quantity is
     built from several keypoints, so its rows use the union of their gaps (see
@@ -929,6 +930,12 @@ def miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> pd.DataFrame:
         raise ValueError("Frame time axis and coordinate table differ in length")
 
     missing = ncams.to_numpy(dtype=float) < MISS_MIN_CAMERAS
+    # A keypoint is also unusable when one of its coordinates is missing, even
+    # if enough cameras reported it: a derived keypoint (e.g. Back, the mean of
+    # two backpack markers) inherits its camera count from its sources.
+    position = np.stack([df_coor.loc[:, (keypoint, ['x', 'y', 'z'])].to_numpy(dtype=float)
+                         for keypoint in ncams.columns], axis=1)
+    missing |= ~np.isfinite(position).all(axis=2)
     rows = []
     for index, keypoint in enumerate(ncams.columns):
         rows += _span_rows(keypoint, missing[:, index], time, pad, 'global_vel')
