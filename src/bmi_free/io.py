@@ -1,3 +1,5 @@
+import fnmatch
+
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -475,70 +477,40 @@ def import_skeleton_faces():
     faces = config.get('faces', [])
     return faces
 
-def import_annots(block=None, raw=None):
+def import_annots(file, type=None, subset=None):
     """
-    Import an MNE Annotations object.
+    Import one annotation table.
 
     Parameters
     ----------
-    block : str, optional
-        Block identifier. If provided, annotations are read from the
-        preprocessed ECoG data.
-    raw : mne.io.Raw, optional
-        If provided, annotations are taken directly from raw.annotations.
+    file : str or pathlib.Path
+        Path of the annotation table, usually built with
+        `bmi_free.annot.get_annots_path`.
+    type : str, optional
+        If provided, keep only the rows whose ``type`` column equals it
+        (e.g. 'ecog', 'involvement', 'tracking').
+    subset : list of str, optional
+        Case-insensitive glob patterns matched against ``description``; both
+        ``'bad*'`` and ``'bad_*'`` select every ``bad*`` label. None means no
+        description filter.
 
     Returns
     -------
-    mne.Annotations
-        Annotation object.
-
-    Raises
-    ------
-    ValueError
-        If neither block nor raw is provided.
+    pandas.DataFrame
+        Rows of the table (``onset``, ``duration``, ``description``,
+        ``channel``, ``type``) sorted by onset.
     """
-    if block is not None:
-        raw = import_ecog_prep(block)
-        annots = raw.annotations
-    elif raw is not None:
-        annots = raw.annotations
-    elif annots is None:
-        raise ValueError('Please specify either block or raw')
-    
-    return annots
+    from bmi_free.annot import read_table   # local import: annot imports this module
 
-def import_onsets(block=None, raw=None, annots=None):
-    """
-    Import the onset times of annotations as a series.
-
-    Parameters
-    ----------
-    block : str, optional
-        Block identifier.
-    raw : mne.io.Raw, optional
-        Raw data object.
-    annots : mne.Annotations, optional
-        Annotations object passed directly.
-
-    Returns
-    -------
-    pandas.Series
-        Series indexed by description with onset as values.
-
-    Raises
-    ------
-    ValueError
-        If block, raw and annots are all not provided.
-    """
-    if (block is not None) or (raw is not None):
-        annots = import_annots(block=block, raw=raw)
-
-    elif annots is None:
-        raise ValueError('Please specify either block or raw')
-    
-    onsets = annots.to_data_frame(time_format=None).set_index('description')['onset']
-    
-    return onsets
+    df = read_table(file)
+    if type is not None:
+        df = df[df['type'] == type]
+    if subset:
+        patterns = [str(p).strip().lower() for p in subset]
+        desc = df['description'].astype(str).str.lower()
+        keep = desc.apply(lambda s: any(fnmatch.fnmatchcase(s, p) for p in patterns))
+        df = df[keep]
+    return df.reset_index(drop=True)
 
 def import_ecog_prep(block, monkey=None, postfix='_prep', **kwargs):
     """
@@ -577,77 +549,9 @@ def import_ecog_prep(block, monkey=None, postfix='_prep', **kwargs):
     raw.info['description'] = block
     return raw
 
-def import_bad(block):
+def import_miss_annots(block, keypoint=None, description='bad_miss', orig_time=None):
     """
-    Import the bad-segment annotation table (only rows whose Annotation contains 'bad').
-
-    Times are re-zeroed relative to sample_start.
-
-    Parameters
-    ----------
-    block : str
-        Block identifier.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Bad-segment annotation table with Onset, Duration and Annotation columns.
-    """
-    fname = path['ecog'] / 'ica' / f'ecog_{block}_cropped_filtered_rereferred_+ic_annotations.csv'
-    df = pd.read_csv(fname)
-    if df.query('Annotation == "sample_start"').empty:
-        Warning('No time of sample start')
-        df = pd.concat([df, pd.DataFrame([{'Onset': 1, 'Duration': 0, 'Annotation': 'sample_start'}])], axis=0)
-
-    sample_start = df.loc[df['Annotation'] == 'sample_start']['Onset'].values
-    df['Onset'] -= sample_start
-    df = df[df['Annotation'].str.contains('bad', case=False, na=False, regex=False)]
-
-    return df
-
-def import_miss(block, monkey=None, query=None, pad=0, manual=True):
-    """
-    Import the missing-annotation table (bad_miss).
-
-    Parameters
-    ----------
-    block : str
-        Block identifier, e.g. 'A00' or 'B01'.
-    monkey : str, optional
-        Animal identifier (kept for signature compatibility).
-    query : str, optional
-        If provided, filter the DataFrame via df.query(query).
-    pad : float
-        Time (seconds) by which each missing interval is expanded on both
-        sides; Onset is reduced by half and Duration is increased.
-    manual : bool
-        If True (default), read the manually annotated bad-segment table
-        (annots_{block}_bad_miss_manual.csv), where each bad segment applies
-        to all keypoints; if False, read the per-keypoint annotated xlsx table.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Missing-annotation table with Onset, Duration and Joint columns.
-    """
-    if manual:
-        df = pd.read_csv(path['movement'] / 'recon' / f'annots_{block}_bad_miss_manual.csv')
-    else:
-        df = pd.read_excel(path['movement'] / 'recon' / f'annots_{block}_bad_miss.xlsx')
-        df['Joint'] = df['Joint'].astype(str)
-
-    df['Onset'] = df['Onset'].astype(float) - pad / 2
-    df['Duration'] = df['Duration'].astype(float) + pad
-
-    if query is not None:
-        df = df.query(query)
-
-    return df
-
-
-def import_miss_annots(block, keypoint=None, query=None, description='bad_miss', orig_time=None):
-    """
-    Convert the missing-annotation table into an MNE Annotations object.
+    Convert the per-keypoint missing spans into an MNE Annotations object.
 
     Parameters
     ----------
@@ -655,11 +559,9 @@ def import_miss_annots(block, keypoint=None, query=None, description='bad_miss',
         Block identifier.
     keypoint : str, optional
         If provided, load only the missing segments of this keypoint.
-    query : str, optional
-        Filter query expression.
     description : str
-        Annotation description prefix, default 'bad_miss'.
-    orig_time : float, optional
+        Annotation description, default 'bad_miss'.
+    orig_time : datetime, optional
         orig_time of the annotations.
 
     Returns
@@ -669,67 +571,26 @@ def import_miss_annots(block, keypoint=None, query=None, description='bad_miss',
     """
     import mne
 
-    df = import_miss(block, query=query)
+    from bmi_free.annot import ANNOT_KIND_MISS, get_annots_path
+
+    df = import_annots(get_annots_path(block, ANNOT_KIND_MISS), subset=[description])
     if keypoint is not None:
-        if 'Joint' in df.columns:
-            df = df[df['Joint'] == keypoint].copy()
+        df = df[df['channel'] == keypoint]
 
     if df.empty:
         return mne.Annotations(onset=[], duration=[], description=[])
 
     descr = [description] * len(df)
-    if 'Joint' in df.columns:
-        return mne.Annotations(
-            onset=df['Onset'].to_numpy(dtype=float),
-            duration=df['Duration'].to_numpy(dtype=float),
-            description=np.asarray(descr, dtype=str),
-            ch_names=[ [j] for j in df['Joint'].tolist() ],
-            orig_time=orig_time
-        )
-    else:
-        return mne.Annotations(
-            onset=df['Onset'].to_numpy(dtype=float),
-            duration=df['Duration'].to_numpy(dtype=float),
-            description=np.asarray(descr, dtype=str),
-            orig_time=orig_time
-        )
-
-def import_involvement(block, query=None, pad=0, postfix="_sorted"):
-    """
-    Import the limb-involvement annotation table.
-
-    Parameters
-    ----------
-    block : str
-        Block identifier.
-    query : str, optional
-        If provided, filter the DataFrame via df.query(query).
-    pad : float
-        Time (seconds) by which each interval is expanded on both sides.
-    postfix : str
-        Filename suffix, default '_sorted'.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Involvement annotation table with Onset, Duration and Annotation columns.
-    """
-
-    fname = path['movement'] / 'video' / f'involvement_{block}{postfix}.csv'
-    df = pd.read_csv(fname)
-
-    if not df.query('Annotation == "sample_start"').empty:
-        sample_start = df.loc[df['Annotation'] == 'sample_start']['Onset'].values
-        df['Onset'] -= sample_start
-    else:
-        assert('No time of sample start')    
-
-    df['Onset'] = df['Onset'].astype(float) - pad / 2
-    df['Duration'] = df['Duration'].astype(float) + pad
-    df['Annotation'] = df['Annotation'].astype(str)
-    if query is not None:
-        df = df.query(query)
-    return df
+    kwargs = {}
+    if df['channel'].astype(str).str.len().any():
+        kwargs['ch_names'] = [[c] for c in df['channel'].tolist()]
+    return mne.Annotations(
+        onset=df['onset'].to_numpy(dtype=float),
+        duration=df['duration'].to_numpy(dtype=float),
+        description=np.asarray(descr, dtype=str),
+        orig_time=orig_time,
+        **kwargs
+    )
 
 def import_ecog_features(block, monkey=None, fn_postfix='', num_packages=None):
     """

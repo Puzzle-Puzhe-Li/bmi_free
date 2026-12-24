@@ -19,7 +19,10 @@ import numpy as np, pandas as pd
 import matplotlib.pyplot as plt, seaborn as sns
 import pickle
 
-from bmi_free.io import import_onsets, import_ecog_prep, import_miss, import_fps, import_bad, import_involvement
+from bmi_free.annot import (ANNOT_KIND_ECOG, ANNOT_KIND_INVOL,
+                            ANNOT_KIND_MISS, get_annots_path,
+                            get_video_recording)
+from bmi_free.io import import_ecog_prep, import_fps, import_annots
 from bmi_free.utils import select_epoch, shuffle
 
 import mne
@@ -323,12 +326,11 @@ def slice_features(
         ``(n_frames, n_channels, n_freqs_out, n_times_out)``.
     """
     # ------------------------------------------------------------------ #
-    # 1. Parse sample_start / sample_end from annotations
+    # 1. Parse the video-recording window from the sync annotation table
     # ------------------------------------------------------------------ #
     block = tfr.info['description']
-    onsets = import_onsets(block=block)
-    t_start = onsets["sample_start"]
-    t_end   = onsets["sample_end"]
+    t_start, video_duration = get_video_recording(block)
+    t_end = t_start + video_duration
     fps = import_fps(block=block, stage='quan')
 
     # ------------------------------------------------------------------ #
@@ -393,10 +395,11 @@ def slice_features(
 
     if apply_baseline:
         tfr._data = power_db
-        df_inv = import_involvement(block)
+        df_inv = import_annots(get_annots_path(block, ANNOT_KIND_INVOL),
+                               type='involvement', subset=['Static'])
         tfr_rest = []
-        for _, row in df_inv.query('Annotation == "motionless"').iterrows():
-            tfr_r = tfr.copy().crop(tmin=row['Onset'] + t_start, tmax=row['Onset'] + row['Duration'] + t_start)
+        for _, row in df_inv.iterrows():
+            tfr_r = tfr.copy().crop(tmin=row['onset'], tmax=row['onset'] + row['duration'])
             tfr_rest.append(tfr_r)
 
         # 1. Concatenate all rest segments along the time axis to obtain data for baseline statistics
@@ -672,10 +675,13 @@ def select_features(features):
     tmin, tmax = features.times[[0, -1]]
     tmax += 1 / fps
     frame_times = features.metadata['frame_times']
+    # frame_times are counted from the video onset; annotation onsets are on the raw BDF timeline
+    t_start, _ = get_video_recording(block)
 
-    df_bad = import_bad(block)
-    selection = select_epoch(frame_times + tmin, frame_times + tmax, 
-                             df_bad['Onset'], df_bad['Onset'] + df_bad['Duration'])
+    df_bad = import_annots(get_annots_path(block, ANNOT_KIND_ECOG),
+                           type='ecog', subset=['bad*'])
+    selection = select_epoch(frame_times + tmin + t_start, frame_times + tmax + t_start,
+                             df_bad['onset'], df_bad['onset'] + df_bad['duration'])
     
     return selection
 
@@ -703,18 +709,22 @@ def select_coors(block, keypoint, times, query=None, involvement=None):
         Index array of valid frames.
     """
     
-    df_miss = import_miss(block, query=query, manual=False)
+    df_miss = import_annots(get_annots_path(block, ANNOT_KIND_MISS),
+                            subset=['bad_miss'])
+    df_miss = df_miss[df_miss['channel'] == keypoint]
+    # times are counted from the video onset; annotation onsets are on the raw BDF timeline
+    t_start, _ = get_video_recording(block)
+    times = times + t_start
 
-    df_miss = df_miss[df_miss['Joint'] == keypoint]
-
-    annot_onset = df_miss['Onset'].to_numpy(dtype=float)
-    annot_end = annot_onset + df_miss['Duration'].to_numpy(dtype=float)
+    annot_onset = df_miss['onset'].to_numpy(dtype=float)
+    annot_end = annot_onset + df_miss['duration'].to_numpy(dtype=float)
     selection = select_epoch(times, times, annot_onset, annot_end)
 
     if involvement is not None:
-        df_invol = import_involvement(block, query=f'Annotation == "{involvement}"')
-        annot_onset = df_invol['Onset'].to_numpy(dtype=float)
-        annot_end = annot_onset + df_invol['Duration'].to_numpy(dtype=float) 
+        df_invol = import_annots(get_annots_path(block, ANNOT_KIND_INVOL),
+                                 type='involvement', subset=[involvement])
+        annot_onset = df_invol['onset'].to_numpy(dtype=float)
+        annot_end = annot_onset + df_invol['duration'].to_numpy(dtype=float) 
         selection2 = select_epoch(times, times, annot_onset, annot_end, remove_annot=False) 
         selection = np.intersect1d(selection, selection2)      
     return selection

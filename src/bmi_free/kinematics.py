@@ -953,7 +953,7 @@ def save_miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> dict:
     Compute and store the per-keypoint ``bad_miss`` spans of a block.
 
     The spans are derived from the camera counts, so they get their own table
-    (`ANNOT_KIND_MISS`) instead of the curated annotation table. An existing
+    (`ANNOT_KIND_MISS`) instead of the manual tracking-jitter table. An existing
     table is replaced.
 
     Parameters

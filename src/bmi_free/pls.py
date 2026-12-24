@@ -11,9 +11,10 @@ from scipy.stats import pearsonr
 import numpy as np
 from joblib import Parallel, delayed, dump, load as jl_load
 
+from bmi_free.annot import ANNOT_KIND_ECOG, get_annots_path, get_video_recording
 from bmi_free.io import (
     import_annots, import_blocks, import_data_info, import_keypoints, import_fps,
-    path as data_path, import_onsets, get_bdf_start_time, import_ecog_prep, import_miss_annots
+    path as data_path, get_bdf_start_time, import_ecog_prep, import_miss_annots
 )
 from bmi_free.features import (
     select_coors, select_features, select_features_and_coors,
@@ -22,7 +23,7 @@ from bmi_free.features import (
 from bmi_free.plot import palette
 from bmi_free.utils import Tag, p2aster
 import matplotlib.pyplot as plt, seaborn as sns
-from datetime import timedelta, timezone
+from datetime import timezone
 
 import mne
 import inflection
@@ -267,7 +268,8 @@ def get_annotations_for_edf(
     n_train : int
         Number of training frames (in alive_indices coordinates).
     sample_start : float
-        The sample_start time (seconds).
+        Onset of the video-recording window on the raw BDF timeline (s); frame
+        times are shifted by it.
     sfreq : float
         Frame rate (Hz).
     raw_annotations : mne.Annotations, optional
@@ -293,15 +295,15 @@ def get_annotations_for_edf(
             raw_annotations.description
         ):
             if desc.lower().startswith('bad'):
-                # Convert to time relative to sample_start
-                onset_list.append(onset - sample_start)
+                # bad segments are already on the raw BDF timeline
+                onset_list.append(onset)
                 duration_list.append(duration)
                 description_list.append(desc)
     
     # 2. Mark the train/test split point
     if alive_indices is not None and n_train < len(alive_indices):
         split_frame_idx = alive_indices[n_train]  # original index of the first test frame
-        split_time = split_frame_idx / sfreq      # time relative to sample_start
+        split_time = split_frame_idx / sfreq + sample_start   # frame index -> raw BDF timeline
         onset_list.append(split_time)
         duration_list.append(0.0)
         description_list.append('TRAIN_TEST_SPLIT')
@@ -325,7 +327,7 @@ def get_annotations_for_edf(
                 if in_gap:
                     # End a gap
                     gap_end = i  # half-open interval [gap_start, gap_end)
-                    onset_time = gap_start / sfreq
+                    onset_time = gap_start / sfreq + sample_start
                     duration = (gap_end - gap_start) / sfreq
                     if duration > 0:
                         onset_list.append(onset_time)
@@ -343,7 +345,7 @@ def get_annotations_for_edf(
         onset=np.array(onset_list),
         duration=np.array(duration_list),
         description=np.array(description_list),
-        orig_time=0.0,  # relative to sample_start
+        orig_time=0.0,  # onsets are on the raw BDF timeline
     )
 
 
@@ -807,24 +809,22 @@ def pls_keypoints(
                 all_t_test.append(res['t_test'])
     
             try:
-                sample_start = import_onsets(block=block)['sample_start']
                 fname_bdf = data_path['ecog'] / 'prep' / f'ecog_{block}_prep.bdf'
-                bdf_start_time = get_bdf_start_time(fname_bdf)
-                start_time = bdf_start_time + timedelta(seconds=float(sample_start))
+                start_time = get_bdf_start_time(fname_bdf)
                 start_time = start_time.replace(tzinfo=datetime.timezone.utc)
             except Exception as e:
                 print(f'cannot obtain the true start time: {e}')
                 start_time = None
-                sample_start = 0.0            
-            
-            # Get the original annotations
-            raw_annotations = import_annots(block=block)
-            
-            # Convert annotation onsets to time relative to raw (seconds)
+            # frame times are counted from the video-recording onset
+            sample_start, _ = get_video_recording(block)
+
+            # Bad ECoG segments of the block, already on the raw BDF timeline
+            df_bad = import_annots(get_annots_path(block, ANNOT_KIND_ECOG),
+                                   type='ecog', subset=['bad*'])
             raw_annotations = mne.Annotations(
-                onset=raw_annotations.onset - sample_start,
-                duration=raw_annotations.duration,
-                description=raw_annotations.description,
+                onset=df_bad['onset'].to_numpy(dtype=float),
+                duration=df_bad['duration'].to_numpy(dtype=float),
+                description=df_bad['description'].to_numpy(dtype=str),
                 orig_time=start_time,
             )
             miss_annots = import_miss_annots(block=block, orig_time=start_time)

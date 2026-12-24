@@ -8,14 +8,22 @@ separate sample-window origin.
 A block has one table per annotation family, all in ``<PROJ_DATA_DIR>/annots``
 and all with the columns of `ANNOT_COLUMNS`:
 
-``annots_<block>.csv``
-    Curated annotations: ECoG bad segments, involvement, behavior.
+``annots_ecog_<block>.csv``
+    ECoG bad segments (``type='ecog'``, description ``bad_motion``,
+    ``bad_unknown`` or another ``bad*`` label).
+``annots_invol_<block>.csv``
+    Limb-involvement segments (``type='involvement'``, description holds the
+    class: ``Static``, ``Partial-body`` or ``Whole-body``).
+``annots_jitter_<block>.csv``
+    Manually marked tracking jitter (``type='tracking'``, description
+    ``jitter``).
 ``annots_sync_<block>.csv``
     Synchronization rows: the ``video_recording`` anchor and the blink events.
 ``annots_miss_<block>.csv``
     Per-keypoint tracking gaps (``bad_miss``), derived from the camera counts.
 """
 import pandas as pd
+from pathlib import Path
 
 from bmi_free.io import path_proj
 
@@ -28,23 +36,30 @@ ANNOT_COLUMNS = ['onset', 'duration', 'description', 'channel', 'type']
 # means the row applies to every channel of its type.
 ANNOT_TYPES = [
     'config',         # timeline anchors (description 'video_recording': onset/duration on the ECoG timeline)
-    'ecog',           # ECoG bad segments / markers (description starts with 'bad')
+    'ecog',           # ECoG bad segments (description starts with 'bad')
     'ica',            # ICA blink markers (channel = component name, description = 'blink')
     'global_vel',     # global-velocity bad segments
     'local_vel',      # local-velocity bad segments
-    'involvement',    # limb-involvement segments
+    'involvement',    # limb-involvement segments (description = class label)
+    'tracking',       # manually marked tracking jitter
     'behavior',       # behavior labels
 ]
 
-# Table kinds of `get_annots_path`; ``None`` is the curated annotation table.
-ANNOT_KIND_SYNC = 'sync'    # video_recording anchor + detected blink events
-ANNOT_KIND_MISS = 'miss'    # per-keypoint tracking gaps
+# Table kinds of `get_annots_path`, one per annotation family.
+ANNOT_KIND_ECOG = 'ecog'      # ECoG bad segments
+ANNOT_KIND_INVOL = 'invol'    # limb-involvement segments
+ANNOT_KIND_JITTER = 'jitter'  # manually marked tracking jitter
+ANNOT_KIND_SYNC = 'sync'      # video_recording anchor + detected blink events
+ANNOT_KIND_MISS = 'miss'      # per-keypoint tracking gaps
+
+ANNOT_KINDS = (ANNOT_KIND_ECOG, ANNOT_KIND_INVOL, ANNOT_KIND_JITTER,
+               ANNOT_KIND_SYNC, ANNOT_KIND_MISS)
 
 # Description used for the video-recording anchor row (type 'config').
 VIDEO_RECORDING = 'video_recording'
 
 
-def get_annots_path(block, kind=None):
+def get_annots_path(block, kind):
     """
     Return the path of one annotation table of a block.
 
@@ -55,22 +70,48 @@ def get_annots_path(block, kind=None):
     ----------
     block : str
         Block identifier, e.g. 'A00'.
-    kind : str, optional
-        Table kind: ``None`` for the curated table, `ANNOT_KIND_SYNC` or
-        `ANNOT_KIND_MISS`.
+    kind : str
+        Table kind, one of `ANNOT_KINDS`.
 
     Returns
     -------
     pathlib.Path
         Path to the annotation table.
     """
+    if kind not in ANNOT_KINDS:
+        raise ValueError(f'unknown annotation table kind: {kind!r}')
     folder = path_proj / 'annots'
     folder.mkdir(parents=True, exist_ok=True)
-    stem = f'annots_{kind}_{block}' if kind else f'annots_{block}'
-    return folder / f'{stem}.csv'
+    return folder / f'annots_{kind}_{block}.csv'
 
 
-def read_annots(block, kind=None):
+def read_table(path):
+    """
+    Read one annotation table file.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Annotation table with the columns of `ANNOT_COLUMNS`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The table sorted by onset, empty (but with the columns) when the file
+        does not exist.
+    """
+    path = Path(path)
+    if not path.exists():
+        return pd.DataFrame(columns=ANNOT_COLUMNS)
+    df = pd.read_csv(path, encoding='utf-8-sig', keep_default_na=False, dtype=str)
+    df = df.reindex(columns=ANNOT_COLUMNS).fillna('')
+    df['onset'] = pd.to_numeric(df['onset'], errors='coerce')
+    df['duration'] = pd.to_numeric(df['duration'], errors='coerce')
+    return df.sort_values(['onset', 'type', 'description', 'channel'],
+                          na_position='last').reset_index(drop=True)
+
+
+def read_annots(block, kind):
     """
     Read one annotation table of a block.
 
@@ -84,7 +125,7 @@ def read_annots(block, kind=None):
     ----------
     block : str
         Block identifier, e.g. 'A00'.
-    kind : str, optional
+    kind : str
         Table kind, see `get_annots_path`.
 
     Returns
@@ -93,18 +134,10 @@ def read_annots(block, kind=None):
         The annotation table, empty (but with the columns) when the file does
         not exist yet.
     """
-    path = get_annots_path(block, kind)
-    if not path.exists():
-        return pd.DataFrame(columns=ANNOT_COLUMNS)
-    df = pd.read_csv(path, encoding='utf-8-sig', keep_default_na=False, dtype=str)
-    df = df.reindex(columns=ANNOT_COLUMNS).fillna('')
-    df['onset'] = pd.to_numeric(df['onset'], errors='coerce')
-    df['duration'] = pd.to_numeric(df['duration'], errors='coerce')
-    return df.sort_values(['onset', 'type', 'description', 'channel'],
-                          na_position='last').reset_index(drop=True)
+    return read_table(get_annots_path(block, kind))
 
 
-def write_annots(block, df, kind=None):
+def write_annots(block, df, kind):
     """
     Write one annotation table of a block, sorted by onset.
 
@@ -114,7 +147,7 @@ def write_annots(block, df, kind=None):
         Block identifier, e.g. 'A00'.
     df : pandas.DataFrame
         Table with the columns of `ANNOT_COLUMNS`.
-    kind : str, optional
+    kind : str
         Table kind, see `get_annots_path`.
     """
     out = df.reindex(columns=ANNOT_COLUMNS).copy()
@@ -133,7 +166,7 @@ def _upsert_row(block, type_, description, onset, duration=0.0, channel='',
     write_annots(block, pd.concat([df[keep], row], ignore_index=True), kind)
 
 
-def _get_row(block, type_, description, kind=None):
+def _get_row(block, type_, description, kind):
     """Return (onset, duration) of the ``(type, description)`` row, or (None, None)."""
     df = read_annots(block, kind)
     rows = df[(df['type'] == type_) & (df['description'] == description)]
@@ -177,7 +210,7 @@ def set_video_recording(block, onset, duration):
 
 def get_bad_spans(block):
     """
-    Bad ECoG segments of a block from the curated annotation table.
+    Bad ECoG segments of a block from the ecog annotation table.
 
     Rows of type ``'ecog'`` whose description starts with ``'bad'``
     (``bad_motion``, ``bad_unknown``, ...) are used.
@@ -193,13 +226,85 @@ def get_bad_spans(block):
         Sorted (start, stop) spans in seconds on the block's raw acquisition
         (BDF) timeline.
     """
-    df = read_annots(block)
+    df = read_annots(block, ANNOT_KIND_ECOG)
     is_bad = (df['type'] == 'ecog') & df['description'].str.startswith('bad')
     bad = df[is_bad]
     spans = [(float(o), float(o + d))
              for o, d in zip(bad['onset'], bad['duration'])
              if pd.notna(o) and pd.notna(d)]
     return sorted(spans)
+
+
+def set_bad_spans(block, spans, description='bad_unknown'):
+    """
+    Replace the ECoG bad rows that carry ``description``.
+
+    The browser writes its manual marks as ``bad_unknown``; rows produced by
+    the pipeline (``bad_motion``) are kept untouched.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    spans : iterable of tuple
+        (start, stop) pairs in seconds on the block's raw acquisition (BDF)
+        timeline.
+    description : str
+        Description of the rows to replace and of the new rows.
+    """
+    df = read_annots(block, ANNOT_KIND_ECOG)
+    keep = ~((df['type'] == 'ecog') & (df['description'] == description))
+    rows = pd.DataFrame([{'onset': float(s), 'duration': float(e - s),
+                          'description': str(description), 'channel': '',
+                          'type': 'ecog'} for s, e in spans])
+    write_annots(block, pd.concat([df[keep], rows], ignore_index=True),
+                 ANNOT_KIND_ECOG)
+
+
+def get_involvement_segments(block):
+    """
+    Limb-involvement segments of a block from the involvement table.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``onset``, ``duration`` and ``description`` (the class label:
+        ``Static``, ``Partial-body`` or ``Whole-body``), sorted by onset.
+    """
+    df = read_annots(block, ANNOT_KIND_INVOL)
+    seg = df[df['type'] == 'involvement']
+    out = seg.loc[:, ['onset', 'duration', 'description']].copy()
+    return out.sort_values('onset').reset_index(drop=True)
+
+
+def set_involvement_segments(block, segments):
+    """
+    Replace every involvement row of a block.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    segments : pandas.DataFrame
+        Columns ``onset``, ``duration`` and ``description`` (the class label),
+        in seconds on the block's raw acquisition (BDF) timeline.
+    """
+    df = read_annots(block, ANNOT_KIND_INVOL)
+    keep = df['type'] != 'involvement'
+    rows = pd.DataFrame({
+        'onset': segments['onset'].astype(float),
+        'duration': segments['duration'].astype(float),
+        'description': segments['description'].astype(str),
+        'channel': '',
+        'type': 'involvement',
+    })
+    write_annots(block, pd.concat([df[keep], rows], ignore_index=True),
+                 ANNOT_KIND_INVOL)
 
 
 def get_blink_times(block):
