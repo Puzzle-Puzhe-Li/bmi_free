@@ -233,27 +233,3 @@ def set_blink_times(block, times, ic_name):
     rows = pd.DataFrame([{'onset': float(t), 'duration': 0.0, 'description': 'blink',
                           'channel': str(ic_name), 'type': 'ica'} for t in times])
     write_annots(block, pd.concat([df[keep], rows], ignore_index=True))
-
-
-def replace_spans(block, rows, type_, description):
-    """
-    Replace every row of one ``(type, description)`` family with ``rows``.
-
-    Detectors that own a whole annotation family use this, so a recomputation
-    replaces their previous result instead of appending duplicates.
-
-    Parameters
-    ----------
-    block : str
-        Block identifier.
-    rows : iterable of dict
-        New rows with the columns of `ANNOT_COLUMNS`.
-    type_ : str
-        Annotation type of the replaced family.
-    description : str
-        Description of the replaced family.
-    """
-    df = read_annots(block)
-    keep = ~((df['type'] == type_) & (df['description'] == description))
-    new = pd.DataFrame(list(rows), columns=ANNOT_COLUMNS)
-    write_annots(block, pd.concat([df[keep], new], ignore_index=True))

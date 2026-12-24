@@ -48,8 +48,7 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import Akima1DInterpolator
 
-from bmi_free.annot import (ANNOT_COLUMNS, get_annots_path, get_video_recording,
-                            replace_spans)
+from bmi_free.annot import ANNOT_COLUMNS, get_video_recording
 from bmi_free.io import import_coor, path
 from bmi_free.sync import frame_time, load_sync_model
 
@@ -856,9 +855,14 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
 # ─────────────────────────────────────────────────────────────────────────────
 # Per-keypoint tracking gaps (bad_miss)
 # ─────────────────────────────────────────────────────────────────────────────
-MISS_DESCRIPTION = 'bad_miss'      # annotation description of a tracking gap
+MISS_DESCRIPTION = 'bad_miss'      # description of a tracking gap
 MISS_MIN_CAMERAS = 2               # fewer cameras than this counts as a miss
 MISS_PAD_FRAMES = 1                # frames added on both sides of every gap
+
+
+def miss_spans_path(block: str):
+    """Path of the derived per-keypoint ``bad_miss`` table of a block."""
+    return path['movement'] / 'kinematics' / f'miss_{block}.csv'
 
 
 def _pad_mask(mask: np.ndarray, pad: int) -> np.ndarray:
@@ -883,7 +887,7 @@ def _run_spans(mask: np.ndarray, time: np.ndarray) -> tuple:
 
 
 def _span_rows(keypoint, mask, time, pad, type_):
-    """Annotation rows of one keypoint's padded gaps."""
+    """Span rows of one keypoint's padded gaps."""
     onset, duration = _run_spans(_pad_mask(mask, pad), time)
     return [{'onset': float(o), 'duration': float(d), 'description': MISS_DESCRIPTION,
              'channel': keypoint, 'type': type_} for o, d in zip(onset, duration)]
@@ -891,7 +895,7 @@ def _span_rows(keypoint, mask, time, pad, type_):
 
 def miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> pd.DataFrame:
     """
-    Per-keypoint tracking gaps of a block, as annotation-table rows.
+    Per-keypoint tracking gaps of a block.
 
     A frame is a miss for a keypoint when fewer than `MISS_MIN_CAMERAS` cameras
     saw it. Each gap is padded by ``pad`` frames on both sides, because the
@@ -939,8 +943,9 @@ def save_miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> dict:
     """
     Compute and store the per-keypoint ``bad_miss`` spans of a block.
 
-    The rows replace any previous ``bad_miss`` rows of the same type in the
-    global annotation table, so recomputing does not duplicate them.
+    The spans are derived from the camera counts, so they are written to their
+    own CSV next to the kinematics tables instead of the annotation table,
+    which keeps only curated annotations. An existing file is replaced.
 
     Parameters
     ----------
@@ -952,15 +957,36 @@ def save_miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> dict:
     Returns
     -------
     dict
-        Row counts per type plus the annotation table path.
+        Row counts per type, keypoint count and the output path.
     """
     spans = miss_spans(block, pad=pad)
-    for type_ in ('global_vel', 'local_vel'):
-        replace_spans(block, spans.loc[spans['type'] == type_].to_dict(orient='records'),
-                      type_, MISS_DESCRIPTION)
+    out_path = miss_spans_path(block)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    spans.to_csv(out_path, index=False, encoding='utf-8-sig')
     return dict(block=block, pad=pad,
                 n_global=int((spans['type'] == 'global_vel').sum()),
                 n_local=int((spans['type'] == 'local_vel').sum()),
                 n_keypoints=int(spans['channel'].nunique()),
-                path=get_annots_path(block))
+                path=out_path)
+
+
+def import_miss_spans(block: str) -> pd.DataFrame:
+    """
+    Per-keypoint ``bad_miss`` spans of a block, as written by `save_miss_spans`.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows with the columns of `ANNOT_COLUMNS`; empty when the table has not
+        been computed yet.
+    """
+    file = miss_spans_path(block)
+    if not file.exists():
+        return pd.DataFrame(columns=ANNOT_COLUMNS)
+    return pd.read_csv(file, encoding='utf-8-sig')
 
