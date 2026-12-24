@@ -32,11 +32,9 @@ import pandas as pd
 from matplotlib import colormaps
 from sklearn.linear_model import LinearRegression
 
-from bmi_free.annot import get_blink_times
 from bmi_free.io import (
     get_blink_workspace_path,
     get_block_raw_path,
-    get_path,
     import_aligned_frames,
     import_data_info,
     loc2sn,
@@ -75,7 +73,12 @@ def import_camera_clocks(block):
 
 
 def import_blink_annotations(block):
-    """Return manual blink annotations as a long ``blink_id/camera/frame_id`` table."""
+    """Return manual blink annotations as a long ``blink_id/camera/blink_time/frame_id`` table.
+
+    ``blink_time`` (s on the ECoG timeline) is the stable key: it survives a
+    blink re-detection, while ``blink_id`` is only the row order of the table
+    that produced the workspace and may be renumbered later.
+    """
     workspace = get_blink_workspace_path(block)
     records = []
     for camera_dir in sorted(p for p in workspace.iterdir() if p.is_dir()):
@@ -84,23 +87,18 @@ def import_blink_annotations(block):
             continue
         df = pd.read_excel(path)
         df.columns = [str(column).strip() for column in df.columns]
-        valid = df["blink_id"].notna() & df["blink_frame_id"].notna()
-        for blink_id, frame_id in zip(df.loc[valid, "blink_id"], df.loc[valid, "blink_frame_id"]):
+        valid = df["blink_frame_id"].notna() & df["blink_time"].notna()
+        for blink_id, blink_time, frame_id in zip(
+                df.loc[valid, "blink_id"],
+                df.loc[valid, "blink_time"],
+                df.loc[valid, "blink_frame_id"]):
             records.append({
                 "blink_id": int(blink_id),
                 "camera": camera_dir.name,
+                "blink_time": float(blink_time),
                 "frame_id": int(frame_id),
             })
-    return pd.DataFrame(records).sort_values(["blink_id", "camera"]).reset_index(drop=True)
-
-
-def import_ic_peak_times(block):
-    """Return IC peak times (s, on the ECoG timeline) indexed by blink_id.
-
-    Blink onsets live in the global annotation table; their row order is the
-    blink_id that the annotation workspace and the fitted model refer to.
-    """
-    return np.asarray(get_blink_times(block), dtype=float)
+    return pd.DataFrame(records).sort_values(["blink_time", "camera"]).reset_index(drop=True)
 
 
 def frame_time(block, fixed_fps=True, agg="mean"):
@@ -151,9 +149,8 @@ def blink_table(block, fixed_fps=True, agg="mean"):
         row = row_of[camera].get(frame_id, np.nan)
         times.append(axis[int(row)] if np.isfinite(row) else np.nan)
 
-    peaks = import_ic_peak_times(block)
     table = annotations.assign(video_time=np.asarray(times, dtype=float))
-    table["sample_time"] = peaks[table["blink_id"].to_numpy(dtype=int)]
+    table["sample_time"] = table["blink_time"]
     table.insert(0, "block", block)
     return table.dropna(subset=["video_time", "sample_time"]).reset_index(drop=True)
 
@@ -230,9 +227,10 @@ def fit_frame_to_sample(block, fixed_fps=True, agg="mean"):
 
 
 def _aggregate(table, column, agg):
-    """Collapse annotations to one row per blink."""
+    """Collapse annotations to one row per blink (keyed by blink time)."""
     aggregate = "median" if agg == "median" else "mean"
-    return table.groupby("blink_id").agg(
+    keyed = table.assign(blink_time=table["blink_time"].round(6))
+    return keyed.groupby("blink_time").agg(
         sample_time=("sample_time", "first"),
         video_time=(column, aggregate),
         n_cameras=("camera", "nunique"),
@@ -271,12 +269,12 @@ def fit_pairs(video_time, sample_time):
 
 def cross_validate(table, agg, camera_corrected, n_splits=5, seed=0):
     """Blink-level k-fold RMSE (ms) of the whole pairing and fitting pipeline."""
-    blinks = np.unique(table["blink_id"].to_numpy())
+    blinks = np.unique(table["blink_time"].round(6))
     rng = np.random.default_rng(seed)
     rng.shuffle(blinks)
     errors = []
     for test_ids in np.array_split(blinks, n_splits):
-        test = table["blink_id"].isin(test_ids).to_numpy()
+        test = table["blink_time"].round(6).isin(test_ids).to_numpy()
         train = ~test
         if camera_corrected:
             slope, _, offsets = _fit_camera_coefs(
@@ -299,7 +297,7 @@ def cross_validate(table, agg, camera_corrected, n_splits=5, seed=0):
 def within_blink_spread(block, fixed_fps=True, agg="mean"):
     """Spread (ms) of the per-camera times of each blink seen by 2+ cameras."""
     table = blink_table(block, fixed_fps=fixed_fps, agg=agg)
-    grouped = table.groupby("blink_id")["video_time"]
+    grouped = table.groupby(table["blink_time"].round(6))["video_time"]
     counts = grouped.count()
     keep = counts.index[counts >= 2]
     if len(keep) == 0:
