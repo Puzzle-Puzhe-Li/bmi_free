@@ -164,10 +164,44 @@ def _mad_thresh(filt, n_std=3.0):
     return max(n_std * 1.4826 * mad, 1e-12)
 
 
+def prepare_for_ica(raw, progress=None):
+    """
+    Apply the preprocessing the ICA is fitted on, in place: 1 Hz high-pass
+    filter and common-average re-reference.
+
+    The same preprocessing must be applied before projecting an ICA onto a
+    recording, so both the fit (`preprocess_ica_raw`) and the component removal
+    (`preprocess_ecog`) call this function.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Raw data. Data channels are every channel except stim channels.
+        Filtered and re-referenced in place.
+    progress : callable | None
+        Optional callback ``progress(message: str)`` invoked at each stage.
+
+    Returns
+    -------
+    mne.io.Raw
+        The preprocessed raw (same object as the input).
+    """
+    picks = _data_picks(raw)
+
+    if progress is not None:
+        progress("高通滤波…")
+    raw.filter(l_freq=1.0, h_freq=None, picks=picks, verbose='ERROR')
+
+    if progress is not None:
+        progress("全局平均参考…")
+    raw.set_eeg_reference('average', verbose='ERROR')
+    return raw
+
+
 def preprocess_ica_raw(raw, progress=None):
     """
     Preprocess one raw recording for ICA: high-pass filter and common-average
-    re-reference.
+    re-reference (see `prepare_for_ica`).
 
     Parameters
     ----------
@@ -181,16 +215,79 @@ def preprocess_ica_raw(raw, progress=None):
     mne.io.Raw
         The preprocessed copy, at the sampling rate of the input.
     """
+    return prepare_for_ica(raw.copy().load_data(verbose='ERROR'), progress)
+
+
+def preprocess_ecog(raw, l_freq=1.0, h_freq=None, notch=None, ica=None,
+                    exclude=None, reref=None, progress=None):
+    """
+    Run the full ECoG preprocessing chain on a raw recording.
+
+    The chain is filter → ICA component removal → re-reference, applied in
+    this order on a copy that keeps every sample of the input, so the result
+    stays on the same timeline as the raw acquisition (no cropping, no
+    resampling).
+
+    The ICA is fitted on `prepare_for_ica` output (1 Hz high-pass plus a
+    common-average reference), so step 2 re-applies that preprocessing before
+    projecting the data; the extra average reference does not bias the final
+    re-reference, because every re-reference subtracts a channel-wise mean and
+    a common offset cancels out.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Raw ECoG recording. Data channels are every channel except stim
+        channels; other channel types are left untouched.
+    l_freq : float | None
+        High-pass cutoff (Hz). ``None`` or 0 disables the high-pass.
+    h_freq : float | None
+        Low-pass cutoff (Hz). ``None`` or 0 disables the low-pass.
+    notch : float | list of float | None
+        Line-noise frequencies (Hz) removed with a notch filter; ``None``
+        disables it.
+    ica : mne.preprocessing.ICA | None
+        ICA fitted on this recording, used to remove artefacts.
+    exclude : list of int | None
+        Components to remove. Step 2 is skipped when it is empty or when
+        ``ica`` is ``None``.
+    reref : {'global', 'bilateral', 'neighbor'} | None
+        Re-reference mode (see `rereference`); ``None`` keeps the reference.
+    progress : callable | None
+        Optional callback ``progress(message: str)`` invoked at each stage.
+
+    Returns
+    -------
+    mne.io.Raw
+        The preprocessed recording, in the channel order of the input.
+    """
     raw = raw.copy().load_data(verbose='ERROR')
     picks = _data_picks(raw)
+    l_freq = float(l_freq) if l_freq else None
+    h_freq = float(h_freq) if h_freq else None
 
-    if progress is not None:
-        progress("高通滤波…")
-    raw.filter(l_freq=1.0, h_freq=None, picks=picks, verbose='ERROR')
+    if l_freq is not None or h_freq is not None:
+        if progress is not None:
+            progress('滤波…')
+        raw.filter(l_freq=l_freq, h_freq=h_freq, picks=picks, verbose='ERROR')
 
-    if progress is not None:
-        progress("全局平均参考…")
-    raw.set_eeg_reference('average', verbose='ERROR')
+    if notch:
+        if progress is not None:
+            progress('工频陷波…')
+        raw.notch_filter(np.atleast_1d(notch), picks=picks, verbose='ERROR')
+
+    if ica is not None and exclude:
+        if progress is not None:
+            progress('去除 IC 成分…')
+        raw = prepare_for_ica(raw)
+        ica = ica.copy()
+        ica.exclude = sorted({int(i) for i in exclude})
+        raw = ica.apply(raw, verbose='ERROR')
+
+    if reref:
+        if progress is not None:
+            progress('重参考…')
+        raw = rereference(raw, reref)
     return raw
 
 
