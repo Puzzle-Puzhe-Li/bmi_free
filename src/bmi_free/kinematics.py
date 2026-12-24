@@ -48,7 +48,8 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import Akima1DInterpolator
 
-from bmi_free.annot import get_video_recording
+from bmi_free.annot import (ANNOT_COLUMNS, get_annots_path, get_video_recording,
+                            replace_spans)
 from bmi_free.io import import_coor, path
 from bmi_free.sync import frame_time, load_sync_model
 
@@ -602,15 +603,15 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
 KINEMATICS_FPS = 10                # sampling rate of the saved kinematics tables (Hz)
 
 
-def import_pos_ecog(block: str, fixed_fps: bool = True,
-                    agg: str = "mean") -> pd.DataFrame:
+def ecog_frame_time(block: str, fixed_fps: bool = True,
+                    agg: str = "mean") -> np.ndarray:
     """
-    Keypoint positions indexed by ECoG time (seconds, origin = first raw sample).
+    Time (seconds, ECoG timeline) of every aligned frame row.
 
-    The aligned-frame time axis is mapped onto the ECoG timeline with the
-    video-to-ECoG model saved by the browser. Before synchronization, when that
-    model does not exist yet, the ``video_recording`` onset of the annotation
-    table is used instead, so the table stays usable on the acquisition clock.
+    The frame axis is mapped onto the ECoG timeline with the video-to-ECoG model
+    saved by the browser; before synchronization the ``video_recording`` onset
+    of the annotation table is used instead, so the axis stays usable on the
+    acquisition clock.
 
     Parameters
     ----------
@@ -624,15 +625,10 @@ def import_pos_ecog(block: str, fixed_fps: bool = True,
 
     Returns
     -------
-    pandas.DataFrame
-        Position data with a two-level column index (keypoint, dim) and time
-        (seconds) as the index, sampled at the native video frame rate.
+    numpy.ndarray
+        Frame times in seconds on the ECoG timeline.
     """
-    df_coor = import_coor(block)
-    axis = frame_time(block, fixed_fps=fixed_fps, agg=agg)
-    if len(axis) != len(df_coor):
-        raise ValueError("Frame time axis and coordinate table differ in length")
-
+    axis = np.asarray(frame_time(block, fixed_fps=fixed_fps, agg=agg), dtype=float)
     try:
         slope, intercept = load_sync_model(block)
     except FileNotFoundError:
@@ -640,11 +636,36 @@ def import_pos_ecog(block: str, fixed_fps: bool = True,
         slope, intercept = 1.0, float(onset or 0.0)
         print(f"[kinematics] no video sync model; using video_recording onset "
               f"{intercept:.3f} s")
+    return slope * axis + intercept
 
-    df_pos = pd.DataFrame(
-        df_coor.to_numpy(dtype=float),
-        index=slope * np.asarray(axis, dtype=float) + intercept,
-        columns=df_coor.columns)
+
+def import_pos_ecog(block: str, fixed_fps: bool = True,
+                    agg: str = "mean") -> pd.DataFrame:
+    """
+    Keypoint positions indexed by ECoG time (seconds, origin = first raw sample).
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    fixed_fps : bool
+        Time axis of the frame index, passed to `ecog_frame_time`.
+    agg : {'mean', 'median'}
+        Aggregation across cameras when ``fixed_fps`` is False.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Position data with a two-level column index (keypoint, dim) and time
+        (seconds) as the index, sampled at the native video frame rate.
+    """
+    df_coor = import_coor(block)
+    time = ecog_frame_time(block, fixed_fps=fixed_fps, agg=agg)
+    if len(time) != len(df_coor):
+        raise ValueError("Frame time axis and coordinate table differ in length")
+
+    df_pos = pd.DataFrame(df_coor.to_numpy(dtype=float), index=time,
+                          columns=df_coor.columns)
     df_pos.index.name = 'time'
     return df_pos
 
@@ -830,3 +851,116 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     return dict(block=block, fps=fps, n_frames=len(df_global),
                 t_start=float(df_global.index[0]), t_end=float(df_global.index[-1]),
                 global_path=path_global, local_path=path_local)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Per-keypoint tracking gaps (bad_miss)
+# ─────────────────────────────────────────────────────────────────────────────
+MISS_DESCRIPTION = 'bad_miss'      # annotation description of a tracking gap
+MISS_MIN_CAMERAS = 2               # fewer cameras than this counts as a miss
+MISS_PAD_FRAMES = 1                # frames added on both sides of every gap
+
+
+def _pad_mask(mask: np.ndarray, pad: int) -> np.ndarray:
+    """Grow a boolean frame mask by ``pad`` frames on both sides."""
+    out = mask.astype(bool)
+    for _ in range(int(pad)):
+        grown = out.copy()
+        grown[1:] |= out[:-1]
+        grown[:-1] |= out[1:]
+        out = grown
+    return out
+
+
+def _run_spans(mask: np.ndarray, time: np.ndarray) -> tuple:
+    """(onset, duration) of the True runs of ``mask`` on the frame timeline."""
+    edges = np.diff(np.concatenate([[False], mask, [False]]).astype(int))
+    starts = np.flatnonzero(edges == 1)
+    stops = np.flatnonzero(edges == -1)          # exclusive
+    step = float(np.median(np.diff(time)))
+    onset = time[starts]
+    return onset, time[stops - 1] + step - onset
+
+
+def _span_rows(keypoint, mask, time, pad, type_):
+    """Annotation rows of one keypoint's padded gaps."""
+    onset, duration = _run_spans(_pad_mask(mask, pad), time)
+    return [{'onset': float(o), 'duration': float(d), 'description': MISS_DESCRIPTION,
+             'channel': keypoint, 'type': type_} for o, d in zip(onset, duration)]
+
+
+def miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> pd.DataFrame:
+    """
+    Per-keypoint tracking gaps of a block, as annotation-table rows.
+
+    A frame is a miss for a keypoint when fewer than `MISS_MIN_CAMERAS` cameras
+    saw it. Each gap is padded by ``pad`` frames on both sides, because the
+    differentiation and the angle computation reach one frame back.
+
+    Global kinematics has one row set per tracked keypoint. A local quantity is
+    built from several keypoints, so its rows use the union of their gaps (see
+    `LOCAL_ANGVEL_POINTS`).
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    pad : int
+        Frames added on both sides of every gap.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows with the columns of `ANNOT_COLUMNS`: onset and duration on the
+        ECoG timeline, description 'bad_miss', channel = keypoint, type
+        'global_vel' or 'local_vel'.
+    """
+    df_coor = import_coor(block)
+    ncams = df_coor.loc[:, (slice(None), 'ncams')]
+    ncams.columns = ncams.columns.droplevel(1)
+    time = ecog_frame_time(block)
+    if len(time) != len(ncams):
+        raise ValueError("Frame time axis and coordinate table differ in length")
+
+    missing = ncams.to_numpy(dtype=float) < MISS_MIN_CAMERAS
+    rows = []
+    for index, keypoint in enumerate(ncams.columns):
+        rows += _span_rows(keypoint, missing[:, index], time, pad, 'global_vel')
+    for keypoint in LOCAL_ANGVEL_COLUMNS:
+        columns = [ncams.columns.get_loc(point)
+                   for point in LOCAL_ANGVEL_POINTS[keypoint]
+                   if point in ncams.columns]
+        rows += _span_rows(keypoint, missing[:, columns].any(axis=1), time, pad,
+                           'local_vel')
+    return pd.DataFrame(rows, columns=ANNOT_COLUMNS)
+
+
+def save_miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> dict:
+    """
+    Compute and store the per-keypoint ``bad_miss`` spans of a block.
+
+    The rows replace any previous ``bad_miss`` rows of the same type in the
+    global annotation table, so recomputing does not duplicate them.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    pad : int
+        Frames added on both sides of every gap.
+
+    Returns
+    -------
+    dict
+        Row counts per type plus the annotation table path.
+    """
+    spans = miss_spans(block, pad=pad)
+    for type_ in ('global_vel', 'local_vel'):
+        replace_spans(block, spans.loc[spans['type'] == type_].to_dict(orient='records'),
+                      type_, MISS_DESCRIPTION)
+    return dict(block=block, pad=pad,
+                n_global=int((spans['type'] == 'global_vel').sum()),
+                n_local=int((spans['type'] == 'local_vel').sum()),
+                n_keypoints=int(spans['channel'].nunique()),
+                path=get_annots_path(block))
+
