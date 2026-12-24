@@ -83,7 +83,8 @@ def read_annots(block):
     df = df.reindex(columns=ANNOT_COLUMNS).fillna('')
     df['onset'] = pd.to_numeric(df['onset'], errors='coerce')
     df['duration'] = pd.to_numeric(df['duration'], errors='coerce')
-    return df
+    return df.sort_values(['onset', 'type', 'description', 'channel'],
+                          na_position='last').reset_index(drop=True)
 
 
 def write_annots(block, df):
@@ -176,3 +177,60 @@ def get_bad_spans(block):
              for o, d in zip(bad['onset'], bad['duration'])
              if pd.notna(o) and pd.notna(d)]
     return sorted(spans)
+
+
+def get_blink_times(block):
+    """
+    Blink event onsets of a block from the global annotation table.
+
+    Rows of type ``'ica'`` with description ``'blink'`` are used; their
+    ``channel`` holds the blink component name.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+
+    Returns
+    -------
+    numpy.ndarray
+        Sorted blink onsets in seconds on the block's raw acquisition (BDF)
+        timeline.
+    """
+    df = read_annots(block)
+    mask = (df['type'] == 'ica') & (df['description'] == 'blink')
+    return df.loc[mask, 'onset'].dropna().sort_values().to_numpy(dtype=float)
+
+
+def get_blink_ic(block):
+    """
+    Blink component name recorded in the annotation table, or ``None``.
+
+    Falls back to the ``channel`` of the ``'blink'`` rows when the component
+    name is not available from the ICA fif.
+    """
+    df = read_annots(block)
+    mask = (df['type'] == 'ica') & (df['description'] == 'blink') & (df['channel'] != '')
+    if mask.any():
+        return str(df.loc[mask, 'channel'].iloc[0])
+    return None
+
+
+def set_blink_times(block, times, ic_name):
+    """
+    Replace the blink rows of a block in the global annotation table.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier.
+    times : array-like
+        Blink onsets in seconds on the raw acquisition (BDF) timeline.
+    ic_name : str
+        Name of the blink component that produced these onsets.
+    """
+    df = read_annots(block)
+    keep = ~((df['type'] == 'ica') & (df['description'] == 'blink'))
+    rows = pd.DataFrame([{'onset': float(t), 'duration': 0.0, 'description': 'blink',
+                          'channel': str(ic_name), 'type': 'ica'} for t in times])
+    write_annots(block, pd.concat([df[keep], rows], ignore_index=True))
