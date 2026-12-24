@@ -287,6 +287,102 @@ def _set_category_segments(block, segments, kind, type_):
     write_annots(block, pd.concat([df[keep], rows], ignore_index=True), kind)
 
 
+def _get_bad_segments(block):
+    """Rows of the ecog table whose description starts with ``bad``."""
+    df = read_annots(block, ANNOT_KIND_ECOG)
+    seg = df[(df['type'] == 'ecog') & df['description'].astype(str).str.startswith('bad')]
+    out = seg.loc[:, ['onset', 'duration', 'description']].copy()
+    return out.sort_values('onset').reset_index(drop=True)
+
+
+def _set_bad_segments(block, segments):
+    """Replace the ``bad*`` rows of the ecog table, keeping every other row."""
+    df = read_annots(block, ANNOT_KIND_ECOG)
+    bad = (df['type'] == 'ecog') & df['description'].astype(str).str.startswith('bad')
+    rows = pd.DataFrame({
+        'onset': segments['onset'].astype(float),
+        'duration': segments['duration'].astype(float),
+        'description': segments['description'].astype(str),
+        'channel': '',
+        'type': 'ecog',
+    })
+    write_annots(block, pd.concat([df[~bad], rows], ignore_index=True),
+                 ANNOT_KIND_ECOG)
+
+
+def get_bad_segments(block):
+    """
+    Bad ECoG segments of a block, with their labels.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``onset``, ``duration`` and ``description`` (``bad_motion``,
+        ``bad_unknown``, ...), sorted by onset.
+    """
+    return _get_bad_segments(block)
+
+
+def set_bad_segments(block, segments):
+    """
+    Replace every labeled bad ECoG segment of a block.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    segments : pandas.DataFrame
+        Columns ``onset``, ``duration`` and ``description`` (the bad label),
+        in seconds on the block's raw acquisition (BDF) timeline.
+    """
+    _set_bad_segments(block, segments)
+
+
+def get_jitter_segments(block):
+    """
+    Manually marked tracking jitter of a block, with its bad label.
+
+    Every row of type ``'tracking'`` is reported as ``bad_jitter``, whatever
+    description it was written with, so old ``jitter`` rows load unchanged.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``onset``, ``duration`` and ``description`` (``bad_jitter``),
+        sorted by onset.
+    """
+    seg = _get_category_segments(block, ANNOT_KIND_JITTER, 'tracking')
+    seg['description'] = 'bad_jitter'
+    return seg
+
+
+def set_jitter_segments(block, segments):
+    """
+    Replace every tracking-jitter row of a block.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    segments : pandas.DataFrame
+        Columns ``onset``, ``duration`` and ``description`` (``bad_jitter``),
+        in seconds on the block's raw acquisition (BDF) timeline.
+    """
+    seg = segments.copy()
+    seg['description'] = 'bad_jitter'
+    _set_category_segments(block, seg, ANNOT_KIND_JITTER, 'tracking')
+
+
 def get_involvement_segments(block):
     """
     Limb-involvement segments of a block from the involvement table.
