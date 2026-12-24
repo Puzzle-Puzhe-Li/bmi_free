@@ -14,6 +14,9 @@ and all with the columns of `ANNOT_COLUMNS`:
 ``annots_invol_<block>.csv``
     Limb-involvement segments (``type='involvement'``, description holds the
     class: ``Static``, ``Partial-body`` or ``Whole-body``).
+``annots_behav_<block>.csv``
+    Behavior segments (``type='behavior'``, description holds the behavior
+    class, e.g. ``Walking``).
 ``annots_jitter_<block>.csv``
     Manually marked tracking jitter (``type='tracking'``, description
     ``jitter``).
@@ -48,12 +51,13 @@ ANNOT_TYPES = [
 # Table kinds of `get_annots_path`, one per annotation family.
 ANNOT_KIND_ECOG = 'ecog'      # ECoG bad segments
 ANNOT_KIND_INVOL = 'invol'    # limb-involvement segments
+ANNOT_KIND_BEHAV = 'behav'    # behavior segments
 ANNOT_KIND_JITTER = 'jitter'  # manually marked tracking jitter
 ANNOT_KIND_SYNC = 'sync'      # video_recording anchor + detected blink events
 ANNOT_KIND_MISS = 'miss'      # per-keypoint tracking gaps
 
-ANNOT_KINDS = (ANNOT_KIND_ECOG, ANNOT_KIND_INVOL, ANNOT_KIND_JITTER,
-               ANNOT_KIND_SYNC, ANNOT_KIND_MISS)
+ANNOT_KINDS = (ANNOT_KIND_ECOG, ANNOT_KIND_INVOL, ANNOT_KIND_BEHAV,
+               ANNOT_KIND_JITTER, ANNOT_KIND_SYNC, ANNOT_KIND_MISS)
 
 # Description used for the video-recording anchor row (type 'config').
 VIDEO_RECORDING = 'video_recording'
@@ -261,6 +265,28 @@ def set_bad_spans(block, spans, description='bad_unknown'):
                  ANNOT_KIND_ECOG)
 
 
+def _get_category_segments(block, kind, type_):
+    """Segments of one category family as an ``onset``/``duration``/``description`` table."""
+    df = read_annots(block, kind)
+    seg = df[df['type'] == type_]
+    out = seg.loc[:, ['onset', 'duration', 'description']].copy()
+    return out.sort_values('onset').reset_index(drop=True)
+
+
+def _set_category_segments(block, segments, kind, type_):
+    """Replace every row of one category family in its annotation table."""
+    df = read_annots(block, kind)
+    keep = df['type'] != type_
+    rows = pd.DataFrame({
+        'onset': segments['onset'].astype(float),
+        'duration': segments['duration'].astype(float),
+        'description': segments['description'].astype(str),
+        'channel': '',
+        'type': type_,
+    })
+    write_annots(block, pd.concat([df[keep], rows], ignore_index=True), kind)
+
+
 def get_involvement_segments(block):
     """
     Limb-involvement segments of a block from the involvement table.
@@ -276,10 +302,7 @@ def get_involvement_segments(block):
         Columns ``onset``, ``duration`` and ``description`` (the class label:
         ``Static``, ``Partial-body`` or ``Whole-body``), sorted by onset.
     """
-    df = read_annots(block, ANNOT_KIND_INVOL)
-    seg = df[df['type'] == 'involvement']
-    out = seg.loc[:, ['onset', 'duration', 'description']].copy()
-    return out.sort_values('onset').reset_index(drop=True)
+    return _get_category_segments(block, ANNOT_KIND_INVOL, 'involvement')
 
 
 def set_involvement_segments(block, segments):
@@ -294,17 +317,43 @@ def set_involvement_segments(block, segments):
         Columns ``onset``, ``duration`` and ``description`` (the class label),
         in seconds on the block's raw acquisition (BDF) timeline.
     """
-    df = read_annots(block, ANNOT_KIND_INVOL)
-    keep = df['type'] != 'involvement'
-    rows = pd.DataFrame({
-        'onset': segments['onset'].astype(float),
-        'duration': segments['duration'].astype(float),
-        'description': segments['description'].astype(str),
-        'channel': '',
-        'type': 'involvement',
-    })
-    write_annots(block, pd.concat([df[keep], rows], ignore_index=True),
-                 ANNOT_KIND_INVOL)
+    _set_category_segments(block, segments, ANNOT_KIND_INVOL, 'involvement')
+
+
+def get_behavior_segments(block):
+    """
+    Behavior segments of a block from the behavior table.
+
+    The table is created on the first save, so a block that has never been
+    behavior-annotated returns an empty frame with the segment columns.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``onset``, ``duration`` and ``description`` (the behavior
+        label, e.g. ``Walking``), sorted by onset.
+    """
+    return _get_category_segments(block, ANNOT_KIND_BEHAV, 'behavior')
+
+
+def set_behavior_segments(block, segments):
+    """
+    Replace every behavior row of a block, creating the table on first use.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    segments : pandas.DataFrame
+        Columns ``onset``, ``duration`` and ``description`` (the behavior
+        label), in seconds on the block's raw acquisition (BDF) timeline.
+    """
+    _set_category_segments(block, segments, ANNOT_KIND_BEHAV, 'behavior')
 
 
 def get_blink_times(block):
