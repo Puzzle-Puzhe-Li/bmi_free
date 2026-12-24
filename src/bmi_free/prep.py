@@ -164,75 +164,18 @@ def _mad_thresh(filt, n_std=3.0):
     return max(n_std * 1.4826 * mad, 1e-12)
 
 
-def prepare_for_ica(raw, progress=None):
+def preprocess_ecog(raw, l_freq=1.0, h_freq=None, notch=None, car=True,
+                    progress=None):
     """
-    Apply the preprocessing the ICA is fitted on, in place: 1 Hz high-pass
-    filter and common-average re-reference.
+    Apply the ICA pre-processing chain to a raw recording.
 
-    The same preprocessing must be applied before projecting an ICA onto a
-    recording, so both the fit (`preprocess_ica_raw`) and the component removal
-    (`preprocess_ecog`) call this function.
-
-    Parameters
-    ----------
-    raw : mne.io.Raw
-        Raw data. Data channels are every channel except stim channels.
-        Filtered and re-referenced in place.
-    progress : callable | None
-        Optional callback ``progress(message: str)`` invoked at each stage.
-
-    Returns
-    -------
-    mne.io.Raw
-        The preprocessed raw (same object as the input).
-    """
-    picks = _data_picks(raw)
-
-    if progress is not None:
-        progress("高通滤波…")
-    raw.filter(l_freq=1.0, h_freq=None, picks=picks, verbose='ERROR')
-
-    if progress is not None:
-        progress("全局平均参考…")
-    raw.set_eeg_reference('average', verbose='ERROR')
-    return raw
-
-
-def preprocess_ica_raw(raw, progress=None):
-    """
-    Preprocess one raw recording for ICA: high-pass filter and common-average
-    re-reference (see `prepare_for_ica`).
-
-    Parameters
-    ----------
-    raw : mne.io.Raw
-        Raw data. Data channels are every channel except stim channels.
-    progress : callable | None
-        Optional callback ``progress(message: str)`` invoked at each long stage.
-
-    Returns
-    -------
-    mne.io.Raw
-        The preprocessed copy, at the sampling rate of the input.
-    """
-    return prepare_for_ica(raw.copy().load_data(verbose='ERROR'), progress)
-
-
-def preprocess_ecog(raw, l_freq=1.0, h_freq=None, notch=None, ica=None,
-                    exclude=None, reref=None, progress=None):
-    """
-    Run the full ECoG preprocessing chain on a raw recording.
-
-    The chain is filter → ICA component removal → re-reference, applied in
-    this order on a copy that keeps every sample of the input, so the result
-    stays on the same timeline as the raw acquisition (no cropping, no
-    resampling).
-
-    The ICA is fitted on `prepare_for_ica` output (1 Hz high-pass plus a
-    common-average reference), so step 2 re-applies that preprocessing before
-    projecting the data; the extra average reference does not bias the final
-    re-reference, because every re-reference subtracts a channel-wise mean and
-    a common offset cancels out.
+    The chain is filter → optional line-noise notch → optional common-average
+    reference, applied to a copy that keeps every sample of the input, so the
+    result stays on the same timeline as the raw acquisition (no cropping, no
+    resampling). The browser exports it to
+    ``data/ecog/prep/ecog_pre_ica_<block>.bdf`` and fits the ICA on that file,
+    so one exported file serves every later ICA fit and the component removal
+    (`postprocess_ecog`), which then projects exactly the data the ICA saw.
 
     Parameters
     ----------
@@ -246,13 +189,9 @@ def preprocess_ecog(raw, l_freq=1.0, h_freq=None, notch=None, ica=None,
     notch : float | list of float | None
         Line-noise frequencies (Hz) removed with a notch filter; ``None``
         disables it.
-    ica : mne.preprocessing.ICA | None
-        ICA fitted on this recording, used to remove artefacts.
-    exclude : list of int | None
-        Components to remove. Step 2 is skipped when it is empty or when
-        ``ica`` is ``None``.
-    reref : {'global', 'bilateral', 'neighbor'} | None
-        Re-reference mode (see `rereference`); ``None`` keeps the reference.
+    car : bool
+        Apply a common-average reference, the reference the ICA is fitted and
+        applied on.
     progress : callable | None
         Optional callback ``progress(message: str)`` invoked at each stage.
 
@@ -276,10 +215,46 @@ def preprocess_ecog(raw, l_freq=1.0, h_freq=None, notch=None, ica=None,
             progress('工频陷波…')
         raw.notch_filter(np.atleast_1d(notch), picks=picks, verbose='ERROR')
 
+    if car:
+        if progress is not None:
+            progress('全局平均参考…')
+        raw.set_eeg_reference('average', verbose='ERROR')
+    return raw
+
+
+def postprocess_ecog(raw, ica=None, exclude=None, reref=None, progress=None):
+    """
+    Remove IC components from the pre-ICA ECoG and re-reference it.
+
+    The chain is ICA component removal → re-reference, applied to a copy of the
+    file written by `preprocess_ecog`. The ICA was fitted on that same file, so
+    the components are projected directly: nothing is filtered or re-referenced
+    before the projection.
+
+    Parameters
+    ----------
+    raw : mne.io.Raw
+        Pre-ICA ECoG recording (see `preprocess_ecog`).
+    ica : mne.preprocessing.ICA | None
+        ICA fitted on this recording, used to remove artefacts.
+    exclude : list of int | None
+        Components to remove. The removal is skipped when it is empty or when
+        ``ica`` is ``None``.
+    reref : {'global', 'bilateral', 'neighbor'} | None
+        Re-reference mode (see `rereference`); ``None`` keeps the reference.
+    progress : callable | None
+        Optional callback ``progress(message: str)`` invoked at each stage.
+
+    Returns
+    -------
+    mne.io.Raw
+        The post-processed recording, in the channel order of the input.
+    """
+    raw = raw.copy().load_data(verbose='ERROR')
+
     if ica is not None and exclude:
         if progress is not None:
             progress('去除 IC 成分…')
-        raw = prepare_for_ica(raw)
         ica = ica.copy()
         ica.exclude = sorted({int(i) for i in exclude})
         raw = ica.apply(raw, verbose='ERROR')
@@ -313,7 +288,7 @@ def annotate_ica_segments(raw, segment='muscle', window_start=None,
     Parameters
     ----------
     raw : mne.io.Raw
-        Preprocessed raw data, see `preprocess_ica_raw`. Annotations are added
+        Pre-ICA ECoG, see `preprocess_ecog`. Annotations are added
         in place.
     segment : {'muscle', 'clean', 'sample'}
         Which portion of the analysis window to fit on (see above).
@@ -435,7 +410,8 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     Parameters
     ----------
     raw : mne.io.Raw
-        Raw data. Data channels are every channel except stim channels.
+        Pre-ICA ECoG (see `preprocess_ecog`). Data channels are every
+        channel except stim channels.
     n_components : int
         Number of ICA components to fit.
     seed : int
@@ -468,7 +444,6 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
     raw : mne.io.Raw
         The (possibly annotated) raw copy the ICA was fitted on.
     """
-    raw = preprocess_ica_raw(raw, progress=progress)
     raw = annotate_ica_segments(
         raw, segment=segment, window_start=window_start,
         window_duration=window_duration, muscle_threshold=muscle_threshold,
@@ -495,7 +470,7 @@ def prepare_ica_session(raw_paths, window_starts=None, n_components=10, seed=0,
     """
     Fit one ICA shared by all blocks of a session.
 
-    The blocks are read one at a time: each recording is preprocessed and
+    The blocks are read one at a time: each recording is annotated and
     reduced to its good samples at the fit sampling rate before the next one
     is opened, so only a single recording is held in memory. The parts of all
     blocks are then concatenated into one virtual recording for a single fit.
@@ -503,7 +478,8 @@ def prepare_ica_session(raw_paths, window_starts=None, n_components=10, seed=0,
     Parameters
     ----------
     raw_paths : dict
-        Block id -> raw BDF path, in the order the blocks are fitted.
+        Block id -> pre-ICA BDF path (see `preprocess_ecog`), in the order
+        the blocks are fitted.
     window_starts : dict | None
         Block id -> analysis window start (seconds, relative to the block's
         first sample). A missing or ``None`` entry falls back to
@@ -546,7 +522,6 @@ def prepare_ica_session(raw_paths, window_starts=None, n_components=10, seed=0,
             progress(f"读取 {block} 的原始 BDF…")
         raw = mne.io.read_raw_bdf(str(raw_paths[block]), preload=False,
                                   verbose='ERROR')
-        raw = preprocess_ica_raw(raw, progress=progress)
         raw = annotate_ica_segments(
             raw, segment=segment, window_start=window_starts.get(block),
             window_duration=window_durations.get(block, window_duration),
