@@ -27,6 +27,8 @@ as a nuisance term and removed; the returned intercept is the balanced mean
 across cameras.
 """
 
+import json
+
 import numpy as np
 import pandas as pd
 from matplotlib import colormaps
@@ -35,6 +37,7 @@ from sklearn.linear_model import LinearRegression
 from bmi_free.io import (
     get_blink_workspace_path,
     get_block_raw_path,
+    get_path,
     import_aligned_frames,
     import_data_info,
     loc2sn,
@@ -224,6 +227,25 @@ def fit_frame_to_sample(block, fixed_fps=True, agg="mean"):
         "cv_rmse_ms": cross_validate(table, agg, True),
     })
     return model, metrics
+
+
+def sync_model_path(block):
+    """Path of the saved video-to-ECoG model of one block.
+
+    The browser writes this JSON when it refits the synchronization; every
+    consumer (kinematics, panels) reads it back, so the fitted parameters have
+    a single home.
+    """
+    return get_path("ecog") / "ica" / str(block) / f"model_sync_{block}_video2ecog.json"
+
+
+def load_sync_model(block):
+    """Return ``(slope, intercept_s)`` of the saved video-to-ECoG model."""
+    path = sync_model_path(block)
+    if not path.exists():
+        raise FileNotFoundError(f"No video synchronization model: {path}")
+    metrics = json.loads(path.read_text(encoding="utf-8"))
+    return float(metrics["slope"]), float(metrics["intercept_s"])
 
 
 def _aggregate(table, column, agg):

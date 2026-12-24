@@ -7,9 +7,8 @@ amplitude angles for the 10 primary keypoints.
 Input
 -----
 df_pos : pd.DataFrame
-    Position data returned by bmi_free.io.import_keypoints.
-    The index is time, each column is a keypoint name, and each value is an
-    (N,3) ndarray.
+    Position data with ECoG time (seconds) as the index and a two-level column
+    index (keypoint, dim), as returned by `import_pos_ecog`.
     Keypoint names: Nose, Head, Neck,
                Shoulder(L/R), Elbow(L/R), Wrist(L/R),
                Back, Sacrum,
@@ -47,9 +46,11 @@ keypoint name.
 
 import numpy as np
 import pandas as pd
-from pathlib import Path
 from scipy.interpolate import Akima1DInterpolator
-from bmi_free.io import import_keypoints, import_pos, path
+
+from bmi_free.annot import get_video_recording
+from bmi_free.io import import_coor, path
+from bmi_free.sync import frame_time, load_sync_model
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -601,6 +602,53 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
 KINEMATICS_FPS = 10                # sampling rate of the saved kinematics tables (Hz)
 
 
+def import_pos_ecog(block: str, fixed_fps: bool = True,
+                    agg: str = "mean") -> pd.DataFrame:
+    """
+    Keypoint positions indexed by ECoG time (seconds, origin = first raw sample).
+
+    The aligned-frame time axis is mapped onto the ECoG timeline with the
+    video-to-ECoG model saved by the browser. Before synchronization, when that
+    model does not exist yet, the ``video_recording`` onset of the annotation
+    table is used instead, so the table stays usable on the acquisition clock.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    fixed_fps : bool
+        Time axis of the frame index: linear in the frame index when True,
+        built from the per-camera clocks otherwise.
+    agg : {'mean', 'median'}
+        Aggregation across cameras when ``fixed_fps`` is False.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Position data with a two-level column index (keypoint, dim) and time
+        (seconds) as the index, sampled at the native video frame rate.
+    """
+    df_coor = import_coor(block)
+    axis = frame_time(block, fixed_fps=fixed_fps, agg=agg)
+    if len(axis) != len(df_coor):
+        raise ValueError("Frame time axis and coordinate table differ in length")
+
+    try:
+        slope, intercept = load_sync_model(block)
+    except FileNotFoundError:
+        onset, _ = get_video_recording(block)
+        slope, intercept = 1.0, float(onset or 0.0)
+        print(f"[kinematics] no video sync model; using video_recording onset "
+              f"{intercept:.3f} s")
+
+    df_pos = pd.DataFrame(
+        df_coor.to_numpy(dtype=float),
+        index=slope * np.asarray(axis, dtype=float) + intercept,
+        columns=df_coor.columns)
+    df_pos.index.name = 'time'
+    return df_pos
+
+
 def _native_dt(df_pos: pd.DataFrame, fps: float = None) -> tuple:
     """Frame interval of the input table and its sampling rate."""
     if fps:
@@ -729,9 +777,11 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     """
     Compute and save the global and local kinematics tables of a block.
 
-    The native position data (see `bmi_free.io.import_pos`) is differentiated
-    at its own frame rate and then resampled to `fps` over the full position
-    time range. Two CSV files are written to the block's recon directory:
+    Motion quantities are computed from the positions of the ECoG timeline
+    (see `import_pos_ecog`) at the native video frame rate, and only then
+    resampled onto a uniform `fps` grid. Differentiating after the resampling
+    would smooth the motion, so the order matters. Two CSV files are written to
+    the block's recon directory:
 
         kinematics_global_<block>.csv   velocity / acceleration vectors
         kinematics_local_<block>.csv    local angular speed / acceleration
@@ -757,13 +807,12 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
             progress(msg)
 
     emit('读取位置数据…')
-    df_pos = import_pos(block)
-    native_fps = 1.0 / _native_dt(df_pos)[0]
+    df_pos = import_pos_ecog(block)
 
     emit('计算全局运动学…')
-    df_global = compute_global_kinematics(df_pos, fps=native_fps)
+    df_global = compute_global_kinematics(df_pos)
     emit('计算局部运动学…')
-    df_local = compute_local_kinematics(df_pos, fps=native_fps)
+    df_local = compute_local_kinematics(df_pos)
 
     emit(f'重采样到 {fps:g} Hz…')
     df_global = resample_kinematics(df_global, fps=fps)
