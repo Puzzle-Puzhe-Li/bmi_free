@@ -840,7 +840,7 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     df_local = resample_kinematics(df_local, fps=fps)
 
     emit('保存…')
-    out_dir = path['movement'] / 'recon'
+    out_dir = path['movement'] / 'kinematics'
     out_dir.mkdir(parents=True, exist_ok=True)
     path_global = out_dir / f'kinematics_global_{block}.csv'
     path_local = out_dir / f'kinematics_local_{block}.csv'
