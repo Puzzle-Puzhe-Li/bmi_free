@@ -104,6 +104,61 @@ def import_blink_annotations(block):
     return pd.DataFrame(records).sort_values(["blink_time", "camera"]).reset_index(drop=True)
 
 
+def blink_path(block):
+    """Path of the detected blink event table of a block.
+
+    Blinks are the only independent link between the video and ECoG timelines,
+    so they live in the sync folder next to the fitted model rather than in the
+    annotation table.
+    """
+    return get_path("sync") / f"blink_{block}.csv"
+
+
+def load_blinks(block):
+    """Detected blink onsets (s on the ECoG timeline), sorted.
+
+    Returns an empty array when the block has no detected blinks yet.
+    """
+    file = blink_path(block)
+    if not file.exists():
+        return np.array([], dtype=float)
+    df = pd.read_csv(file, encoding="utf-8-sig")
+    return np.sort(df["onset"].dropna().to_numpy(dtype=float))
+
+
+def load_blink_ic(block):
+    """Name of the ICA component that produced the detected blinks, or None."""
+    file = blink_path(block)
+    if not file.exists():
+        return None
+    df = pd.read_csv(file, encoding="utf-8-sig")
+    if "channel" not in df.columns:
+        return None
+    names = df["channel"].dropna().astype(str).str.strip()
+    names = names[names != ""]
+    return str(names.iloc[0]) if len(names) else None
+
+
+def save_blinks(block, times, ic_name):
+    """Replace the blink event table of a block.
+
+    Parameters
+    ----------
+    block : str
+        Block identifier.
+    times : array-like
+        Blink onsets in seconds on the ECoG timeline.
+    ic_name : str
+        ICA component that produced these onsets; kept in the ``channel``
+        column so the table is self-describing.
+    """
+    file = blink_path(block)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    rows = pd.DataFrame({"onset": np.asarray(times, dtype=float),
+                         "channel": str(ic_name)}).sort_values("onset")
+    rows.to_csv(file, index=False, encoding="utf-8-sig")
+
+
 def frame_time(block, fixed_fps=True, agg="mean"):
     """Time (s, zeroed at row 0) of every aligned frame row.
 

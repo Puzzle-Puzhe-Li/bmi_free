@@ -5,7 +5,11 @@ Every row stores a time span on the block's raw acquisition (BDF) timeline:
 of the raw BDF recording. This is the single workspace timeline; there is no
 separate sample-window origin. The ``video_recording`` anchor (``type='config'``)
 marks where the video recording sits on this timeline; every other annotation
-(bad segments, blinks, peaks, involvement) shares the same time origin.
+(bad segments, involvement, behavior) shares the same time origin.
+
+The table is meant for curated annotations only. Bulk machine-generated
+detections (blink events, tracking gaps) live next to the data they describe,
+see ``bmi_free.sync`` and ``bmi_free.kinematics``.
 """
 import pandas as pd
 
@@ -21,7 +25,6 @@ ANNOT_COLUMNS = ['onset', 'duration', 'description', 'channel', 'type']
 ANNOT_TYPES = [
     'config',         # timeline anchors (description 'video_recording': onset/duration on the ECoG timeline)
     'ecog',           # ECoG bad segments / markers (description starts with 'bad')
-    'ica',            # ICA blink markers (channel = component name, description = 'blink')
     'global_vel',     # global-velocity bad segments
     'local_vel',      # local-velocity bad segments
     'involvement',    # limb-involvement segments
@@ -176,60 +179,3 @@ def get_bad_spans(block):
              for o, d in zip(bad['onset'], bad['duration'])
              if pd.notna(o) and pd.notna(d)]
     return sorted(spans)
-
-
-def get_blink_times(block):
-    """
-    Blink event onsets of a block from the global annotation table.
-
-    Rows of type ``'ica'`` with description ``'blink'`` are used; their
-    ``channel`` holds the blink component name.
-
-    Parameters
-    ----------
-    block : str
-        Block identifier, e.g. 'A00'.
-
-    Returns
-    -------
-    numpy.ndarray
-        Sorted blink onsets in seconds on the block's raw acquisition (BDF)
-        timeline.
-    """
-    df = read_annots(block)
-    mask = (df['type'] == 'ica') & (df['description'] == 'blink')
-    return df.loc[mask, 'onset'].dropna().sort_values().to_numpy(dtype=float)
-
-
-def get_blink_ic(block):
-    """
-    Blink component name recorded in the annotation table, or ``None``.
-
-    Falls back to the ``channel`` of the ``'blink'`` rows when the component
-    name is not available from the ICA fif.
-    """
-    df = read_annots(block)
-    mask = (df['type'] == 'ica') & (df['description'] == 'blink') & (df['channel'] != '')
-    if mask.any():
-        return str(df.loc[mask, 'channel'].iloc[0])
-    return None
-
-
-def set_blink_times(block, times, ic_name):
-    """
-    Replace the blink rows of a block in the global annotation table.
-
-    Parameters
-    ----------
-    block : str
-        Block identifier.
-    times : array-like
-        Blink onsets in seconds on the raw acquisition (BDF) timeline.
-    ic_name : str
-        Name of the blink component that produced these onsets.
-    """
-    df = read_annots(block)
-    keep = ~((df['type'] == 'ica') & (df['description'] == 'blink'))
-    rows = pd.DataFrame([{'onset': float(t), 'duration': 0.0, 'description': 'blink',
-                          'channel': str(ic_name), 'type': 'ica'} for t in times])
-    write_annots(block, pd.concat([df[keep], rows], ignore_index=True))

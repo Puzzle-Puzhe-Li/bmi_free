@@ -46,12 +46,15 @@ Conventions:
 - The analysis window for ICA fitting and blink detection is the video
   recording window `[onset, onset + duration]`; it replaces the former 30-minute
   sample window.
-- All other rows (ECoG bad segments, ICA blink markers, involvement, kinematics
-  bad spans, peak times) store `onset` on the same ECoG timeline. Derived files
-  (`kinematics_global/local_<block>.csv`, `pos_<block>.csv`, `peak_times_*.csv`)
-  have been migrated to this axis, so readers use their times directly without
-  any offset. Blink onsets are read back from the annotation table, not from a
-  separate CSV.
+- All other rows (ECoG bad segments, involvement, kinematics bad spans) store
+  `onset` on the same ECoG timeline. The annotation table is reserved for
+  curated annotations; bulk machine-generated detections live next to the data
+  they describe: blink events in `data/sync/blink_<block>.csv`
+  (`bmi_free.sync.load_blinks` / `save_blinks`) and per-keypoint tracking gaps
+  in `data/movement/kinematics/miss_<block>.csv`
+  (`bmi_free.kinematics.import_miss_spans`). Derived files
+  (`kinematics_global/local_<block>.csv`, `peak_times_*.csv`) have been migrated
+  to this axis, so readers use their times directly without any offset.
 - The `video_recording` onset/duration and the processing window come from
   `bmi_free.annot.get_video_recording` / `set_video_recording`.
 
@@ -77,22 +80,28 @@ top-level directories:
 
 ```
 data/
+├─ annots/            # curated per-block annotation tables
 ├─ config/            # session & camera metadata, electrode layout, palette
 ├─ ecog/
 │  ├─ prep/           # preprocessed ECoG (prep.bdf, prep.fif)
-│  └─ ica/            # ICA components/sources and blink annotations, one subfolder per block
-└─ movement/
-   ├─ recon/          # 3D reconstruction: coor_*.csv, affine matrices, cage reference points
-   └─ video/          # multiview kinetics videos and grid-layout renderings
+│  └─ ica/            # ICA components/sources and the fitted sync model, one subfolder per block
+├─ movement/
+│  ├─ recon/          # 3D reconstruction: coor_*.csv, affine matrices, cage reference points
+│  ├─ kinematics/     # kinematics tables and per-keypoint miss spans
+│  └─ video/          # multiview kinetics videos and grid-layout renderings
+└─ sync/              # detected blink events and the video↔ECoG synchronization products
 ```
 
 | Directory | Contents |
 | --- | --- |
+| `annots` | Curated per-block annotation tables (`annots_<block>.csv`). |
 | `config` | Session metadata (`data_info.csv`, `camera_info.csv`), electrode layout, color palette. |
 | `ecog/prep` | Preprocessed ECoG per block (`ecog_<block>_prep.bdf`, `ecog_<block>_prep.fif`). |
-| `ecog/ica` | ICA results and blink annotations, one subfolder per block. |
+| `ecog/ica` | ICA results per block, plus the fitted video↔ECoG model (`model_sync_<block>_video2ecog.json`). |
 | `movement/recon` | 3D reconstruction: raw/standardized coordinates, affine matrices, cage reference points. |
+| `movement/kinematics` | Global/local kinematics tables and per-keypoint `miss_<block>.csv` spans. |
 | `movement/video` | Multiview videos and grid-layout renderings. |
+| `sync` | Detected blink events (`blink_<block>.csv`). |
 
 Paths are resolved programmatically through the `path` dictionary in `bmi_free.io`
 (keys `config`, `ecog`, `movement`), so code references `path['ecog'] / 'prep'`,
