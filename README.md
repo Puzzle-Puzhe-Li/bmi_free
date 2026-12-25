@@ -47,11 +47,12 @@ Conventions:
   recording window `[onset, onset + duration]`; it replaces the former 30-minute
   sample window.
 - All other rows (ECoG bad segments, involvement, kinematics bad spans) store
-  `onset` on the same ECoG timeline. Each block has three annotation tables in
-  `data/annots/`, selected with the `kind` argument of `bmi_free.annot`:
-  `annots_<block>.csv` (curated), `annots_sync_<block>.csv` (`kind='sync'`: the
-  `video_recording` anchor and the blink events) and `annots_miss_<block>.csv`
-  (`kind='miss'`: per-keypoint tracking gaps). Derived files
+  `onset` on the same ECoG timeline. Each block has one table per annotation
+  family in `data/annots/`, selected with the `kind` argument of
+  `bmi_free.annot`: `annots_sync_<block>.csv` (`kind='sync'`: the
+  `video_recording` anchor), `annots_blink_<block>.csv` (`kind='blink'`:
+  detected blink events, a rebuildable local artifact kept out of git) and
+  `annots_miss_<block>.csv` (`kind='miss'`: per-keypoint tracking gaps). Derived files
   (`kinematics_global/local_<block>.csv`, `peak_times_*.csv`) have been migrated
   to this axis, so readers use their times directly without any offset.
 - The `video_recording` onset/duration and the processing window come from
@@ -92,7 +93,7 @@ data/
 
 | Directory | Contents |
 | --- | --- |
-| `annots` | `annots_<block>.csv` (curated), `annots_sync_<block>.csv` (video anchor + blinks), `annots_miss_<block>.csv` (tracking gaps). |
+| `annots` | `annots_sync_<block>.csv` (video anchor), `annots_blink_<block>.csv` (blink events, not versioned), `annots_miss_<block>.csv` (tracking gaps). |
 | `config` | Session metadata (`data_info.csv`, `camera_info.csv`), electrode layout, color palette. |
 | `ecog/prep` | Preprocessed ECoG per block (`ecog_<block>_prep.bdf`, `ecog_<block>_prep.fif`). |
 | `ecog/ica` | ICA results per block, plus the fitted video↔ECoG model (`model_sync_<block>_video2ecog.json`). |

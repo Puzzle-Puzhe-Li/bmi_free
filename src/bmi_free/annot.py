@@ -21,7 +21,11 @@ and all with the columns of `ANNOT_COLUMNS`:
     Manually marked tracking jitter (``type='tracking'``, description
     ``jitter``).
 ``annots_sync_<block>.csv``
-    Synchronization rows: the ``video_recording`` anchor and the blink events.
+    Synchronization rows: the ``video_recording`` anchor.
+``annots_blink_<block>.csv``
+    Detected blink events (``type='ica'``, description ``blink``, channel = the
+    component that produced them). A local, rebuildable artifact: re-running the
+    detection rewrites it whole, so it stays out of version control.
 ``annots_miss_<block>.csv``
     Per-keypoint tracking gaps (``bad_miss``), derived from the camera counts.
 """
@@ -53,11 +57,13 @@ ANNOT_KIND_ECOG = 'ecog'      # ECoG bad segments
 ANNOT_KIND_INVOL = 'invol'    # limb-involvement segments
 ANNOT_KIND_BEHAV = 'behav'    # behavior segments
 ANNOT_KIND_JITTER = 'jitter'  # manually marked tracking jitter
-ANNOT_KIND_SYNC = 'sync'      # video_recording anchor + detected blink events
+ANNOT_KIND_SYNC = 'sync'      # video_recording anchor
+ANNOT_KIND_BLINK = 'blink'    # detected blink events (local, rebuildable)
 ANNOT_KIND_MISS = 'miss'      # per-keypoint tracking gaps
 
 ANNOT_KINDS = (ANNOT_KIND_ECOG, ANNOT_KIND_INVOL, ANNOT_KIND_BEHAV,
-               ANNOT_KIND_JITTER, ANNOT_KIND_SYNC, ANNOT_KIND_MISS)
+               ANNOT_KIND_JITTER, ANNOT_KIND_SYNC, ANNOT_KIND_BLINK,
+               ANNOT_KIND_MISS)
 
 # Description used for the video-recording anchor row (type 'config').
 VIDEO_RECORDING = 'video_recording'
@@ -454,7 +460,7 @@ def set_behavior_segments(block, segments):
 
 def get_blink_times(block):
     """
-    Blink event onsets of a block from the sync table.
+    Blink event onsets of a block from the blink table.
 
     Rows of type ``'ica'`` with description ``'blink'`` are used; their
     ``channel`` holds the blink component name.
@@ -470,19 +476,19 @@ def get_blink_times(block):
         Sorted blink onsets in seconds on the block's raw acquisition (BDF)
         timeline.
     """
-    df = read_annots(block, ANNOT_KIND_SYNC)
+    df = read_annots(block, ANNOT_KIND_BLINK)
     mask = (df['type'] == 'ica') & (df['description'] == 'blink')
     return df.loc[mask, 'onset'].dropna().sort_values().to_numpy(dtype=float)
 
 
 def get_blink_ic(block):
     """
-    Blink component name recorded in the sync table, or ``None``.
+    Blink component name recorded in the blink table, or ``None``.
 
     Falls back to the ``channel`` of the ``'blink'`` rows when the component
     name is not available from the ICA fif.
     """
-    df = read_annots(block, ANNOT_KIND_SYNC)
+    df = read_annots(block, ANNOT_KIND_BLINK)
     mask = (df['type'] == 'ica') & (df['description'] == 'blink') & (df['channel'] != '')
     if mask.any():
         return str(df.loc[mask, 'channel'].iloc[0])
@@ -491,7 +497,10 @@ def get_blink_ic(block):
 
 def set_blink_times(block, times, ic_name):
     """
-    Replace the blink rows of a block in the sync table.
+    Replace the blink table of a block.
+
+    Only ``annots_blink_<block>.csv`` is rewritten, so re-running the detection
+    never touches the sync table. An empty ``times`` writes an empty table.
 
     Parameters
     ----------
@@ -502,9 +511,7 @@ def set_blink_times(block, times, ic_name):
     ic_name : str
         Name of the blink component that produced these onsets.
     """
-    df = read_annots(block, ANNOT_KIND_SYNC)
-    keep = ~((df['type'] == 'ica') & (df['description'] == 'blink'))
     rows = pd.DataFrame([{'onset': float(t), 'duration': 0.0, 'description': 'blink',
-                          'channel': str(ic_name), 'type': 'ica'} for t in times])
-    write_annots(block, pd.concat([df[keep], rows], ignore_index=True),
-                 ANNOT_KIND_SYNC)
+                          'channel': str(ic_name), 'type': 'ica'} for t in times],
+                        columns=ANNOT_COLUMNS)
+    write_annots(block, rows, ANNOT_KIND_BLINK)
