@@ -15,6 +15,9 @@ for folder in path_proj.iterdir():
 # Raw data is stored separately; its path is set via RAW_DATA_DIR in .env.
 path['raw'] = Path(config("RAW_DATA_DIR"))
 
+# Processing parameter logs; created by bmi_free.provenance on the first write.
+path['logs'] = path_proj / 'logs'
+
 
 def get_path(name):
     """
