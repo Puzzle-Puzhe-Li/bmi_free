@@ -47,8 +47,11 @@ keypoint name.
 import numpy as np
 import pandas as pd
 from scipy.interpolate import Akima1DInterpolator
+from scipy.signal import find_peaks
 
-from bmi_free.annot import (ANNOT_COLUMNS, ANNOT_KIND_MISS, get_annots_path,
+from bmi_free.annot import (ANNOT_COLUMNS, ANNOT_KIND_KIN, ANNOT_KIND_MISS,
+                            get_annots_path, get_behavior_segments,
+                            get_involvement_segments, get_jitter_segments,
                             get_video_recording, read_annots, write_annots)
 from bmi_free.io import import_coor, path
 from bmi_free.sync import frame_time, load_sync_model
@@ -851,6 +854,277 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     return dict(block=block, fps=fps, n_frames=len(df_global),
                 t_start=float(df_global.index[0]), t_end=float(df_global.index[-1]),
                 global_path=path_global, local_path=path_local)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Velocity peaks
+# ─────────────────────────────────────────────────────────────────────────────
+PEAK_PERCENTILE = 90               # peak height threshold: this percentile of one trace
+PEAK_MIN_DISTANCE_S = 0.3          # minimum separation between two peaks (s)
+PEAK_DESCRIPTION = 'peak'          # description of a peak event row
+
+PEAK_QUANTITIES = {'global': 'vel_norm', 'local': 'angvel'}
+
+
+def detect_velocity_peaks(df_kin: pd.DataFrame, quantity: str,
+                          fps: float = None,
+                          percentile: float = PEAK_PERCENTILE,
+                          min_distance_s: float = PEAK_MIN_DISTANCE_S,
+                          include_spans: list = None,
+                          exclude_spans: dict = None) -> pd.DataFrame:
+    """
+    Local maxima of one kinematic quantity, keypoint by keypoint.
+
+    A peak must exceed the ``percentile``-th percentile of its own trace and be
+    separated from the previous peak by at least ``min_distance_s``, so a slow
+    movement produces few peaks and a fast one many.
+
+    Parameters
+    ----------
+    df_kin : pandas.DataFrame
+        Kinematic table with a two-level column index (keypoint, quantity) and
+        time (seconds) as the index.
+    quantity : str
+        Quantity to search, e.g. 'vel_norm' (global) or 'angvel' (local).
+    fps : float, optional
+        Sampling rate of df_kin; estimated from the index when None.
+    percentile : float
+        Peak-height threshold percentile, default 90.
+    min_distance_s : float
+        Minimum distance between peaks in seconds, default 0.3.
+    include_spans : list of list of (float, float), optional
+        One span list per inclusion criterion; a peak is kept only when it lies
+        inside the union of every list, so several criteria intersect.
+    exclude_spans : dict of str -> list of (float, float), optional
+        Per-keypoint spans whose peaks are dropped.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``peak_time`` and ``joint``, one row per peak, sorted by time
+        (on the block ECoG timeline).
+    """
+    time = df_kin.index.to_numpy(dtype=float)
+    if fps is None:
+        fps = 1.0 / float(np.median(np.diff(time)))
+    distance = max(1, int(round(min_distance_s * fps)))
+
+    allowed = np.ones(len(time), dtype=bool)
+    for spans in include_spans or ():
+        allowed &= _time_in_spans(time, spans)
+
+    rows = []
+    for keypoint in df_kin.columns.get_level_values(0).unique():
+        x = df_kin[keypoint][quantity].to_numpy(dtype=float)
+        ok = np.isfinite(x)
+        if ok.sum() < 2:
+            continue
+        height = np.percentile(x[ok], percentile)
+        index, _ = find_peaks(np.where(ok, x, -np.inf), height=height,
+                              distance=distance)
+        index = index[allowed[index]]
+        spans = (exclude_spans or {}).get(keypoint)
+        if spans:
+            index = index[~_time_in_spans(time[index], spans)]
+        rows += [{'peak_time': float(time[i]), 'joint': keypoint} for i in index]
+
+    df_peaks = pd.DataFrame(rows, columns=['peak_time', 'joint'])
+    return df_peaks.sort_values('peak_time', ignore_index=True)
+
+
+def _segment_spans(df: pd.DataFrame, labels: list = None) -> list:
+    """
+    (onset, offset) intervals of a segment table.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Annotation segment table with ``onset`` and ``duration`` columns.
+    labels : list of str, optional
+        Keep only the rows whose ``description`` is one of these labels; all
+        rows are used when None.
+
+    Returns
+    -------
+    list of (float, float)
+    """
+    if labels is not None:
+        df = df.loc[df['description'].isin(labels)]
+    onset = df['onset'].to_numpy(dtype=float)
+    return list(zip(onset, onset + df['duration'].to_numpy(dtype=float)))
+
+
+def _time_in_spans(time: np.ndarray, spans: list) -> np.ndarray:
+    """Boolean mask of the times lying inside any (onset, offset) interval."""
+    mask = np.zeros(len(time), dtype=bool)
+    for onset, offset in spans:
+        mask |= (time >= onset) & (time < offset)
+    return mask
+
+
+def _merge_peak_rows(existing: pd.DataFrame, new: pd.DataFrame,
+                     tolerance: float = PEAK_MIN_DISTANCE_S) -> pd.DataFrame:
+    """
+    Add newly detected peak rows to the saved ones, dropping near-duplicates.
+
+    A new peak is discarded when the same (type, channel) already has a saved
+    peak within ``tolerance`` seconds. Changing the height threshold changes how
+    scipy resolves competing local maxima inside the minimum-distance window, so
+    two runs can pick neighbouring samples of the same movement burst; the saved
+    peak wins.
+
+    Parameters
+    ----------
+    existing, new : pandas.DataFrame
+        Annotation rows with the columns of `ANNOT_COLUMNS`.
+    tolerance : float
+        Same-peak window in seconds, default the minimum peak distance.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Merged rows sorted by onset, with the columns of `ANNOT_COLUMNS`.
+    """
+    old = existing.loc[:, ANNOT_COLUMNS].copy()
+    fresh = new.loc[:, ANNOT_COLUMNS].copy()
+    old['onset'] = old['onset'].astype(float)
+    fresh['onset'] = fresh['onset'].astype(float)
+
+    saved = {(str(type_), str(channel)): np.sort(group['onset'].to_numpy(dtype=float))
+             for (type_, channel), group in old.groupby(['type', 'channel'])}
+
+    keep = np.ones(len(fresh), dtype=bool)
+    for (type_, channel), index in fresh.groupby(['type', 'channel']).indices.items():
+        times = saved.get((str(type_), str(channel)))
+        if times is None or not len(times):
+            continue
+        t = fresh['onset'].to_numpy(dtype=float)[index]
+        pos = np.searchsorted(times, t)
+        left = np.clip(pos - 1, 0, len(times) - 1)
+        right = np.clip(pos, 0, len(times) - 1)
+        nearest = np.minimum(np.abs(t - times[left]), np.abs(t - times[right]))
+        keep[index] = nearest >= tolerance
+
+    out = pd.concat([old, fresh.loc[keep]], ignore_index=True)
+    return out.sort_values('onset', ignore_index=True).loc[:, ANNOT_COLUMNS]
+
+
+def save_velocity_peaks(block: str, percentile: float = PEAK_PERCENTILE,
+                        min_distance_s: float = PEAK_MIN_DISTANCE_S,
+                        exclude_miss: bool = False,
+                        exclude_jitter: bool = False,
+                        behaviors: list = None,
+                        involvements: list = None,
+                        supplement: bool = False) -> dict:
+    """
+    Detect and save the velocity peaks of a block.
+
+    Reads the saved kinematics tables (see `save_kinematics`) and writes the
+    peaks into the block's kinematics annotation table
+    ``annots_kin_<block>.csv`` as event rows:
+
+        type 'global_vel'   global speed peaks
+        type 'local_vel'    local angular-speed peaks
+        description 'peak', duration 0, channel = keypoint
+
+    Parameters
+    ----------
+    block : str
+        Block identifier, e.g. 'A00'.
+    percentile : float
+        Peak-height threshold percentile, default 90.
+    min_distance_s : float
+        Minimum distance between peaks in seconds, default 0.3.
+    exclude_miss : bool
+        Drop the peaks that fall in a keypoint's own ``bad_miss`` tracking gap.
+    exclude_jitter : bool
+        Drop the peaks that fall in a tracking-jitter segment.
+    behaviors : list of str, optional
+        Keep only the peaks inside the segments of these behavior classes; empty
+        or None means no behavior restriction.
+    involvements : list of str, optional
+        Keep only the peaks inside the segments of these involvement classes;
+        empty or None means no involvement restriction. Behavior and involvement
+        criteria intersect when both are given.
+    supplement : bool
+        Merge the detected peaks into the saved ones instead of replacing them,
+        so peaks found under earlier criteria are kept. A new peak within
+        ``min_distance_s`` of a saved peak of the same type and channel is
+        treated as the same peak and the saved one is kept.
+
+    Returns
+    -------
+    dict
+        Peak counts of both kinds, the kin table path and the applied options.
+    """
+    behaviors = list(behaviors or [])
+    involvements = list(involvements or [])
+
+    include_spans = []
+    if behaviors:
+        include_spans.append(_segment_spans(get_behavior_segments(block),
+                                            behaviors))
+    if involvements:
+        include_spans.append(_segment_spans(get_involvement_segments(block),
+                                            involvements))
+    jitter_spans = _segment_spans(get_jitter_segments(block)) if exclude_jitter else []
+    miss = import_miss_spans(block) if exclude_miss else None
+
+    out_dir = path['movement'] / 'kinematics'
+    info = dict(block=block, percentile=percentile,
+                min_distance_s=min_distance_s, exclude_miss=exclude_miss,
+                exclude_jitter=exclude_jitter, behaviors=behaviors,
+                involvements=involvements, supplement=supplement)
+
+    rows = []
+    for kind, quantity in PEAK_QUANTITIES.items():
+        source = out_dir / f'kinematics_{kind}_{block}.csv'
+        if not source.exists():
+            raise FileNotFoundError(
+                f"missing kinematics table {source}; run save_kinematics first")
+
+        df_kin = pd.read_csv(source, encoding='utf-8-sig', header=[0, 1],
+                             index_col=0)
+
+        exclude_spans = {}
+        if miss is not None:
+            miss_rows = miss.loc[miss['type'] == f'{kind}_vel']
+            for keypoint, group in miss_rows.groupby('channel'):
+                exclude_spans[str(keypoint)] = _segment_spans(group)
+        if jitter_spans:
+            for keypoint in df_kin.columns.get_level_values(0).unique():
+                exclude_spans[keypoint] = (exclude_spans.get(keypoint, [])
+                                           + jitter_spans)
+
+        df_peaks = detect_velocity_peaks(df_kin, quantity,
+                                         percentile=percentile,
+                                         min_distance_s=min_distance_s,
+                                         include_spans=include_spans,
+                                         exclude_spans=exclude_spans)
+        rows += [{'onset': float(t), 'duration': 0.0,
+                  'description': PEAK_DESCRIPTION, 'channel': str(keypoint),
+                  'type': f'{kind}_vel'}
+                 for t, keypoint in zip(df_peaks['peak_time'], df_peaks['joint'])]
+
+    new = pd.DataFrame(rows, columns=ANNOT_COLUMNS)
+    existing = read_annots(block, ANNOT_KIND_KIN)
+    peak_types = [f'{kind}_vel' for kind in PEAK_QUANTITIES]
+    is_peak = ((existing['description'] == PEAK_DESCRIPTION)
+               & existing['type'].isin(peak_types))
+    if supplement:
+        peaks = _merge_peak_rows(existing.loc[is_peak], new,
+                                 tolerance=min_distance_s)
+    else:
+        peaks = new.sort_values('onset', ignore_index=True)
+
+    out = pd.concat([existing.loc[~is_peak], peaks], ignore_index=True)
+    write_annots(block, out, ANNOT_KIND_KIN)
+
+    peaks = out.loc[out['description'] == PEAK_DESCRIPTION]
+    info['n_global'] = int((peaks['type'] == 'global_vel').sum())
+    info['n_local'] = int((peaks['type'] == 'local_vel').sum())
+    info['path'] = get_annots_path(block, ANNOT_KIND_KIN)
+    return info
 
 
 # ─────────────────────────────────────────────────────────────────────────────

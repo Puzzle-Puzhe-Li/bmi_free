@@ -60,10 +60,11 @@ ANNOT_KIND_JITTER = 'jitter'  # manually marked tracking jitter
 ANNOT_KIND_SYNC = 'sync'      # video_recording anchor
 ANNOT_KIND_BLINK = 'blink'    # detected blink events (local, rebuildable)
 ANNOT_KIND_MISS = 'miss'      # per-keypoint tracking gaps
+ANNOT_KIND_KIN = 'kin'        # detected velocity peaks (type global_vel / local_vel)
 
 ANNOT_KINDS = (ANNOT_KIND_ECOG, ANNOT_KIND_INVOL, ANNOT_KIND_BEHAV,
                ANNOT_KIND_JITTER, ANNOT_KIND_SYNC, ANNOT_KIND_BLINK,
-               ANNOT_KIND_MISS)
+               ANNOT_KIND_MISS, ANNOT_KIND_KIN)
 
 # Description used for the video-recording anchor row (type 'config').
 VIDEO_RECORDING = 'video_recording'

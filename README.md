@@ -52,8 +52,9 @@ Conventions:
   `bmi_free.annot`: `annots_sync_<block>.csv` (`kind='sync'`: the
   `video_recording` anchor), `annots_blink_<block>.csv` (`kind='blink'`:
   detected blink events, a rebuildable local artifact kept out of git) and
-  `annots_miss_<block>.csv` (`kind='miss'`: per-keypoint tracking gaps). Derived files
-  (`kinematics_global/local_<block>.csv`, `peak_times_*.csv`) have been migrated
+  `annots_miss_<block>.csv` (`kind='miss'`: per-keypoint tracking gaps) and
+  `annots_kin_<block>.csv` (`kind='kin'`: detected velocity peaks). Derived files
+  (`kinematics_global/local_<block>.csv`) have been migrated
   to this axis, so readers use their times directly without any offset.
 - The `video_recording` onset/duration and the processing window come from
   `bmi_free.annot.get_video_recording` / `set_video_recording`.
