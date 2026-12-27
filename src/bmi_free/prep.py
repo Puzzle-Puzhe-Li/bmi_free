@@ -173,7 +173,7 @@ def preprocess_ecog(raw, l_freq=1.0, h_freq=None, notch=None, car=True,
     reference, applied to a copy that keeps every sample of the input, so the
     result stays on the same timeline as the raw acquisition (no cropping, no
     resampling). The browser exports it to
-    ``data/ecog/prep/ecog_pre_ica_<block>.bdf`` and fits the ICA on that file,
+    ``data/ecog/prep/ecog_<block>_pre_ica.bdf`` and fits the ICA on that file,
     so one exported file serves every later ICA fit and the component removal
     (`postprocess_ecog`), which then projects exactly the data the ICA saw.
 
@@ -283,14 +283,14 @@ def annotate_ica_segments(raw, segment='muscle', window_start=None,
       with MNE's ``annotate_muscle_zscore`` and fit only the no-bad samples.
     - ``'clean'``  : fit the window samples that carry no 'bad' annotation
       already present on the raw object or in ``bad_spans``.
-    - ``'sample'`` : fit the whole analysis window (no additional rejection).
+    - ``'video'`` : fit the whole analysis window (no additional rejection).
 
     Parameters
     ----------
     raw : mne.io.Raw
         Pre-ICA ECoG, see `preprocess_ecog`. Annotations are added
         in place.
-    segment : {'muscle', 'clean', 'sample'}
+    segment : {'muscle', 'clean', 'video'}
         Which portion of the analysis window to fit on (see above).
     window_start : float | None
         Start of the analysis window (seconds, relative to the raw's first
@@ -351,8 +351,8 @@ def annotate_ica_segments(raw, segment='muscle', window_start=None,
             raw, threshold=muscle_threshold, ch_type=ch_type,
             min_length_good=0.1, filter_freq=muscle_freq)
         raw.set_annotations(raw.annotations + annot_muscle)
-    # 'clean': rely on the bad annotations already present (plus the sample-window ones).
-    # 'sample': no additional rejection beyond the sample window.
+    # 'clean': rely on the bad annotations already present (plus the analysis-window ones).
+    # 'video': no additional rejection beyond the analysis window.
     return raw
 
 
@@ -416,7 +416,7 @@ def prepare_ica(raw, n_components=10, seed=0, segment='muscle',
         Number of ICA components to fit.
     seed : int
         Random seed for the ICA.
-    segment : {'muscle', 'clean', 'sample'}
+    segment : {'muscle', 'clean', 'video'}
         Which portion of the analysis window to fit on.
     window_start : float | None
         Start of the analysis window (seconds, relative to the raw's first
