@@ -556,6 +556,13 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
 
     Notes
     -----
+    The keypoint set is fixed by LOCAL_ANGVEL_COLUMNS: the trunk and head
+    segments plus the shoulder, elbow, hip and knee rotations. A name here
+    describes a segment angle, which means something entirely different from
+    the world-frame speed of the same-named keypoint in
+    `compute_global_kinematics`; the two tables are never compared keypoint by
+    keypoint.
+
     Pelvis   four-point rigid fit of Sacrum/Back/Hip(L/R), relative to world.
     Thorax   four-point rigid fit of Back/Neck/Shoulder(L/R), relative to Pelvis.
     Head     frame formed by Head−Neck and Nose−Head, relative to Thorax.
@@ -681,6 +688,9 @@ def _native_dt(df_pos: pd.DataFrame, fps: float = None) -> tuple:
     return dt, 1.0 / dt
 
 
+GLOBAL_SKIP_KEYPOINTS = ['Ear(L)', 'Ear(R)']   # tracked for the head region only, not a useful rigid-body speed
+
+
 def compute_global_kinematics(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFrame:
     """
     Velocity and acceleration of every keypoint in the world frame.
@@ -698,12 +708,17 @@ def compute_global_kinematics(df_pos: pd.DataFrame, fps: float = None) -> pd.Dat
     pandas.DataFrame
         Columns are a two-level index (keypoint, quantity) with vel_x/y/z,
         vel_norm, acc_x/y/z and acc_norm. The first row of each quantity is
-        zero, as produced by the forward difference.
+        zero, as produced by the forward difference. Keypoints in
+        `GLOBAL_SKIP_KEYPOINTS` (the ears) are left out: they are tracked for
+        the head region only, and their world speed says nothing about the body
+        part they belong to.
     """
     dt, _ = _native_dt(df_pos, fps)
     out = {}
 
-    for keypoint in df_pos.columns.get_level_values(0).unique():
+    keypoints = [name for name in df_pos.columns.get_level_values(0).unique()
+                 if name not in GLOBAL_SKIP_KEYPOINTS]
+    for keypoint in keypoints:
         pos = df_pos[keypoint][list(AXES)].to_numpy(dtype=float)
         vel = diff(pos, dt)
         cal_vector(out, keypoint, 'vel', vel, write_norm=True)
@@ -803,9 +818,9 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
 
     Motion quantities are computed from the positions of the ECoG timeline
     (see `import_pos_ecog`) at the native video frame rate, and only then
-    resampled onto a uniform `fps` grid. Differentiating after the resampling
-    would smooth the motion, so the order matters. Two CSV files are written to
-    the block's recon directory:
+    resampled onto a uniform `fps` grid when a rate is requested. Differentiating
+    after the resampling would smooth the motion, so the order matters. Two CSV
+    files are written to the block's recon directory:
 
         kinematics_global_<block>.csv   velocity / acceleration vectors
         kinematics_local_<block>.csv    local angular speed / acceleration
@@ -814,8 +829,9 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     ----------
     block : str
         Block identifier, e.g. 'A00'.
-    fps : float
-        Sampling rate of the saved tables, default 10 Hz.
+    fps : float or None
+        Sampling rate of the saved tables, default 10 Hz. None keeps the native
+        video frame rate, so the saved peaks stay as sharp as the tracking data.
     overwrite : bool
         Whether to overwrite existing files, default True.
     progress : callable, optional
@@ -824,7 +840,9 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     Returns
     -------
     dict
-        Paths of the two files plus frame count and time range.
+        Paths of the two files plus frame count, sampling rate and time range.
+        ``fps`` is the rate actually written, i.e. the native frame rate when
+        ``fps`` is None.
     """
     def emit(msg):
         if progress is not None:
@@ -838,9 +856,13 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     emit('计算局部运动学…')
     df_local = compute_local_kinematics(df_pos)
 
-    emit(f'重采样到 {fps:g} Hz…')
-    df_global = resample_kinematics(df_global, fps=fps)
-    df_local = resample_kinematics(df_local, fps=fps)
+    if fps is None:
+        fps = 1.0 / float(np.median(np.diff(df_pos.index.to_numpy(dtype=float))))
+        emit(f'保留原采样 {fps:g} Hz…')
+    else:
+        emit(f'重采样到 {fps:g} Hz…')
+        df_global = resample_kinematics(df_global, fps=fps)
+        df_local = resample_kinematics(df_local, fps=fps)
 
     emit('保存…')
     out_dir = path['movement'] / 'kinematics'
@@ -1178,8 +1200,9 @@ def miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> pd.DataFrame:
     the differentiation / angle window. Gaps that end up touching or overlapping
     are merged into one span.
 
-    Global kinematics has one row set per tracked keypoint. A local quantity is
-    built from several keypoints, so its rows use the union of their gaps (see
+    Global kinematics has one row set per tracked keypoint, except the ears
+    (`GLOBAL_SKIP_KEYPOINTS`). A local quantity is built from several
+    keypoints, so its rows use the union of their gaps (see
     `LOCAL_ANGVEL_POINTS`).
 
     Parameters
@@ -1212,6 +1235,8 @@ def miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> pd.DataFrame:
     missing |= ~np.isfinite(position).all(axis=2)
     rows = []
     for index, keypoint in enumerate(ncams.columns):
+        if keypoint in GLOBAL_SKIP_KEYPOINTS:
+            continue
         rows += _span_rows(keypoint, missing[:, index], time, pad, 'global_vel')
     for keypoint in LOCAL_ANGVEL_COLUMNS:
         columns = [ncams.columns.get_loc(point)
