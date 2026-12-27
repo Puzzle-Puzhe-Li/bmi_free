@@ -21,7 +21,7 @@ plot_topomap        : plot_cortical_frame + plot_heatmap (+ colorbar)
 Public API
 ----------
 plot_cortical_frame, plot_heatmap, plot_topomap, plot_topomap_grid,
-cortical_subplots, build_montage, color_elec
+cortical_subplots, build_montage, color_elec, zoom_extent
 """
 
 from __future__ import annotations
@@ -147,6 +147,32 @@ def apply_affine(affine: np.ndarray, ras: np.ndarray) -> np.ndarray:
     """Map NMT RAS coordinates ``(N, 3)`` onto canvas points ``(N, 2)``."""
     ras = np.asarray(ras, dtype=float).reshape(-1, 3)
     return np.column_stack([ras, np.ones(len(ras))]) @ np.asarray(affine, float).T
+
+
+def zoom_extent(zoom: str = "crop", margin: float = 0.05,
+                version: str = _DEFAULT_VERSION) -> tuple[float, float, float, float]:
+    """Canvas extent ``(x0, y0, x1, y1)`` that a figure shows at a given zoom.
+
+    ``'full'`` keeps the whole canvas. ``'crop'`` fits the range mask stored in
+    the layout asset — the region the electrode grid covers — plus *margin*
+    times its longer side as a ring, so the empty margins above and below the
+    outline are removed while a strip of the outline stays visible. The result
+    is clipped to the canvas.
+    """
+    lay = load_layout(version)
+    W, H = (float(v) for v in lay.canvas)
+    if zoom == "full":
+        return 0.0, 0.0, W, H
+    if zoom != "crop":
+        raise ValueError(f"zoom must be 'crop' or 'full', got {zoom!r}")
+
+    rows, cols = np.nonzero(lay.mask)
+    density = lay.mask_density
+    x0, x1 = cols.min() / density, (cols.max() + 1) / density
+    y0, y1 = rows.min() / density, (rows.max() + 1) / density
+    pad = margin * max(x1 - x0, y1 - y0)
+    return (max(x0 - pad, 0.0), max(y0 - pad, 0.0),
+            min(x1 + pad, W), min(y1 + pad, H))
 
 
 # ===========================================================================
@@ -582,21 +608,28 @@ def cortical_subplots(
     frame_lw: float = 1,
     share_x: bool = False,
     share_y: bool = False,
+    zoom: str = "full",
 ) -> tuple[plt.Figure, np.ndarray]:
     """Create a figure with one small transparent axes centred on each electrode.
 
     Returns ``(fig, axes)``; ``axes`` follows the montage channel order and each
     axes is labelled with its channel name (``ax.get_label()``).
+
+    ``zoom`` is ``'full'`` (the whole canvas) or ``'crop'`` (fit the range mask
+    with a margin ring, see :func:`zoom_extent`). The panel size is kept in
+    canvas units, so cropping does not resize the panels.
     """
     montage, W, H, elec_radius, ch_xy = _montage_info(montage, version)
     ch_names = list(ch_xy)
+    x0, y0, x1, y1 = zoom_extent(zoom, version=version)
+    span_x, span_y = x1 - x0, y1 - y0
 
     if figsize is None:
-        figsize = (5.0 * W / H, 5.0)
+        figsize = (5.0 * span_x / span_y, 5.0)
     fig_w, fig_h = float(figsize[0]), float(figsize[1])
 
     if ax_size is None:
-        ax_width = max(elec_radius / W * fig_w * ax_size_scale, 0.15)
+        ax_width = max(elec_radius / span_x * fig_w * ax_size_scale, 0.15)
         ax_size = (ax_width, ax_width * aspect_ratio)
     ax_w_frac = ax_size[0] / fig_w
     ax_h_frac = ax_size[1] / fig_h
@@ -607,6 +640,8 @@ def cortical_subplots(
         ax=bg_ax, version=version,
         edgecolor=frame_color, alpha=frame_alpha, lw=frame_lw,
     )
+    bg_ax.set_xlim(x0, x1)
+    bg_ax.set_ylim(y0, y1)
     bg_ax.set_aspect("auto")
     bg_ax.patch.set_alpha(0)
 
@@ -614,8 +649,8 @@ def cortical_subplots(
     ref_ax = None
     for i, name in enumerate(ch_names):
         cx, cy = ch_xy[name]
-        left = cx / W - ax_w_frac / 2.0
-        bottom = cy / H - ax_h_frac / 2.0
+        left = (cx - x0) / span_x - ax_w_frac / 2.0
+        bottom = (cy - y0) / span_y - ax_h_frac / 2.0
 
         kwargs = {}
         if share_x and ref_ax is not None:
