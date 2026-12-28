@@ -21,7 +21,7 @@ plot_topomap        : plot_cortical_frame + plot_heatmap (+ colorbar)
 Public API
 ----------
 plot_cortical_frame, plot_heatmap, plot_topomap, plot_topomap_grid,
-cortical_subplots, build_montage, color_elec, zoom_extent
+cortical_subplots, plot_scale_panel, build_montage, color_elec, zoom_extent
 """
 
 from __future__ import annotations
@@ -58,6 +58,7 @@ _DEFAULT_ELEC_DIAMETER_MM = 1.5
 _DEFAULT_INFLUENCE_MM = 12.0
 _DEFAULT_SNAP_TOL = 0.2
 _MASK_DENSITY = 6.0
+EXTRA_AXES_LABEL = "extra"
 
 ColorSpec = Union[str, tuple, dict, list, np.ndarray]
 
@@ -149,15 +150,15 @@ def apply_affine(affine: np.ndarray, ras: np.ndarray) -> np.ndarray:
     return np.column_stack([ras, np.ones(len(ras))]) @ np.asarray(affine, float).T
 
 
-def zoom_extent(zoom: str = "crop", margin: float = 0.05,
+def zoom_extent(zoom: str = "crop", margin: float = 0.0,
                 version: str = _DEFAULT_VERSION) -> tuple[float, float, float, float]:
     """Canvas extent ``(x0, y0, x1, y1)`` that a figure shows at a given zoom.
 
-    ``'full'`` keeps the whole canvas. ``'crop'`` fits the range mask stored in
-    the layout asset — the region the electrode grid covers — plus *margin*
-    times its longer side as a ring, so the empty margins above and below the
-    outline are removed while a strip of the outline stays visible. The result
-    is clipped to the canvas.
+    ``'full'`` keeps the whole canvas. ``'crop'`` keeps the full canvas width and
+    fits the vertical range mask stored in the layout asset — the region the
+    electrode grid covers — plus *margin* times its height as a ring, so the
+    empty margins above and below the outline are removed while the outline
+    stays visible from side to side. The result is clipped to the canvas.
     """
     lay = load_layout(version)
     W, H = (float(v) for v in lay.canvas)
@@ -166,13 +167,11 @@ def zoom_extent(zoom: str = "crop", margin: float = 0.05,
     if zoom != "crop":
         raise ValueError(f"zoom must be 'crop' or 'full', got {zoom!r}")
 
-    rows, cols = np.nonzero(lay.mask)
+    rows = np.nonzero(lay.mask.any(axis=1))[0]
     density = lay.mask_density
-    x0, x1 = cols.min() / density, (cols.max() + 1) / density
     y0, y1 = rows.min() / density, (rows.max() + 1) / density
-    pad = margin * max(x1 - x0, y1 - y0)
-    return (max(x0 - pad, 0.0), max(y0 - pad, 0.0),
-            min(x1 + pad, W), min(y1 + pad, H))
+    pad = margin * (y1 - y0)
+    return 0.0, max(y0 - pad, 0.0), W, min(y1 + pad, H)
 
 
 # ===========================================================================
@@ -609,15 +608,31 @@ def cortical_subplots(
     share_x: bool = False,
     share_y: bool = False,
     zoom: str = "full",
+    stretch: bool = True,
+    extra: bool = False,
+    extra_pos: tuple[str, str] = ("L23", "L13"),
 ) -> tuple[plt.Figure, np.ndarray]:
     """Create a figure with one small transparent axes centred on each electrode.
 
     Returns ``(fig, axes)``; ``axes`` follows the montage channel order and each
     axes is labelled with its channel name (``ax.get_label()``).
 
-    ``zoom`` is ``'full'`` (the whole canvas) or ``'crop'`` (fit the range mask
-    with a margin ring, see :func:`zoom_extent`). The panel size is kept in
-    canvas units, so cropping does not resize the panels.
+    By default each hemisphere is stretched horizontally about its own centre:
+    the left hemisphere's rightmost panel has its left edge on the rightmost
+    electrode and its leftmost panel has its right edge on the leftmost
+    electrode, and the right hemisphere mirrors it. The panels keep their size,
+    so the grid spreads out without touching its neighbours; ``stretch=False``
+    leaves every panel centred on its electrode.
+
+    ``extra=True`` adds one more panel of the same size at the crossing of the
+    two electrode positions given by ``extra_pos = (x_channel, y_channel)``
+    (the x of the first channel and the y of the second), and appends it to
+    ``axes`` with the label :data:`EXTRA_AXES_LABEL`. Its axes are independent
+    of the electrode panels (no shared x or y), so it can carry its own ticks.
+
+    ``zoom`` is ``'full'`` (the whole canvas) or ``'crop'`` (fit the vertical
+    range mask, see :func:`zoom_extent`). The panel size is kept in canvas
+    units, so cropping does not resize the panels.
     """
     montage, W, H, elec_radius, ch_xy = _montage_info(montage, version)
     ch_names = list(ch_xy)
@@ -633,6 +648,20 @@ def cortical_subplots(
         ax_size = (ax_width, ax_width * aspect_ratio)
     ax_w_frac = ax_size[0] / fig_w
     ax_h_frac = ax_size[1] / fig_h
+
+    if stretch:
+        ax_w_canvas = ax_size[0] * span_x / fig_w
+        mid_x = W / 2.0
+        for left_side in (True, False):
+            names = [n for n in ch_names if (ch_xy[n][0] < mid_x) == left_side]
+            if len(names) < 2:
+                continue
+            xs = np.array([ch_xy[n][0] for n in names])
+            x_min, x_max = float(xs.min()), float(xs.max())
+            center = 0.5 * (x_min + x_max)
+            scale = 1.0 + ax_w_canvas / (x_max - x_min)
+            for n in names:
+                ch_xy[n][0] = center + (ch_xy[n][0] - center) * scale
 
     fig = plt.figure(figsize=figsize)
     bg_ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
@@ -667,7 +696,57 @@ def cortical_subplots(
             ref_ax = ax
         axes[i] = ax
 
+    if extra:
+        x_name, y_name = extra_pos
+        cx, cy = ch_xy[x_name][0], ch_xy[y_name][1]
+        left = (cx - x0) / span_x - ax_w_frac / 2.0
+        bottom = (cy - y0) / span_y - ax_h_frac / 2.0
+        extra_ax = fig.add_axes([left, bottom, ax_w_frac, ax_h_frac])
+        extra_ax.set_facecolor("none")
+        extra_ax.set_label(EXTRA_AXES_LABEL)
+        axes = np.append(axes, extra_ax)
+
     return fig, axes
+
+
+def plot_scale_panel(
+    ax: plt.Axes,
+    mesh=None,
+    xlim: tuple[float, float] = (-1.0, 1.0),
+    ylim: tuple[float, float] = (0.0, 1.0),
+    xlabel: str = "Time (s)",
+    ylabel: str = "Frequency (Hz)",
+    xlabel_loc: str = "left",
+    ylabel_loc: str = "bottom",
+    colorbar_kwarg: Optional[dict] = None,
+) -> None:
+    """Turn the extra panel into the scale panel and attach the colorbar.
+
+    The panel shows the *xlim* range with ticks at its ends and at zero when
+    the range straddles zero, the *ylim* range with ticks at its ends, only the
+    left and bottom spines (shifted outward), and the axis labels at the given
+    locations. When *mesh* is given, a colorbar of the same height is attached
+    to the right of the panel; *colorbar_kwarg* is passed to
+    :meth:`matplotlib.figure.Figure.colorbar`.
+    """
+    x_lo, x_hi = float(xlim[0]), float(xlim[1])
+    y_lo, y_hi = float(ylim[0]), float(ylim[1])
+    ax.set_xlim(x_lo, x_hi)
+    ax.set_ylim(y_lo, y_hi)
+    xticks = [x_lo, 0.0, x_hi] if x_lo < 0.0 < x_hi else [x_lo, x_hi]
+    ax.set_xticks(xticks)
+    ax.set_xticklabels([f"{v:g}" for v in xticks])
+    ax.set_yticks([y_lo, y_hi])
+    ax.set_yticklabels([f"{v:g}" for v in (y_lo, y_hi)])
+    ax.set_xlabel(xlabel, loc=xlabel_loc)
+    ax.set_ylabel(ylabel, loc=ylabel_loc)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_position(("outward", 2))
+    ax.spines["bottom"].set_position(("outward", 2))
+    if mesh is not None:
+        cax = ax.inset_axes([1.2, 0.0, 0.2, 1.0])
+        ax.get_figure().colorbar(mesh, cax=cax, **(colorbar_kwarg or {}))
 
 
 # ===========================================================================
