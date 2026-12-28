@@ -1074,7 +1074,19 @@ def plot_ica_topomaps(ica, picks=None, ncols=5, panel_size=(1.2, 1.5), **kwargs)
 
 def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
                         psd_args=None, figsize=(10, 6), dpi=200,
-                        width_ratios=(8, 1), n_bins=50, max_epochs=None):
+                        width_ratios=(8, 1), n_bins=50, max_epochs=None,
+                        t_window=None):
+    """
+    Plot the property panels of each IC (topo, PSD, epoch image, ERP,
+    variance) and save one PNG per component.
+
+    Parameters
+    ----------
+    t_window : tuple of (float, float) | None
+        Analysis window (start, stop) in seconds on the recording timeline
+        (0 = first sample). Only this window feeds the panels; the time axes
+        keep the absolute recording time. None uses the whole recording.
+    """
     from bmi_free.viz.cortex import plot_topomap, build_montage
 
     out_dir = Path(out_dir)
@@ -1085,7 +1097,12 @@ def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
     montage = build_montage()
     components = ica.get_components()
 
-    sources = ica.get_sources(inst)
+    if t_window is not None:
+        t_start = max(float(t_window[0]), 0.0)
+        t_stop = min(float(t_window[1]), inst.times[-1])
+        sources = ica.get_sources(inst, start=t_start, stop=t_stop)
+    else:
+        sources = ica.get_sources(inst)
     epochs = mne.make_fixed_length_epochs(sources, duration=duration, preload=True, verbose="CRITICAL")
     if max_epochs is not None and len(epochs) > max_epochs:
         idx = np.unique(np.linspace(0, len(epochs) - 1, max_epochs).round().astype(int))
@@ -1099,7 +1116,8 @@ def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
     psd_db = 10 * np.log10(psd_data)
 
     paths = []
-    n_ep_min = t_min[-1] + duration / 60    
+    n_ep_min = t_min[-1] + duration / 60
+    span_min = n_ep_min - t_min[0]
     for ic in picks:
         data = src_data[:, ic, :]                       # (n_epochs, n_times)
         var = data.var(axis=1)
@@ -1178,9 +1196,9 @@ def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
         ax_var.yaxis.set_major_locator(ticker.MaxNLocator(4))
         ax_var.yaxis.set_minor_locator(ticker.AutoMinorLocator(3))
 
-        ax_var.set_xlim(0, n_ep_min)
-        ax_var.xaxis.set_major_locator(ticker.MultipleLocator(max(1, round(n_ep_min / 30))))
-        ax_var.xaxis.set_minor_locator(ticker.MultipleLocator(max(1, round(n_ep_min / 30)) / 6))
+        ax_var.set_xlim(t_min[0], n_ep_min)
+        ax_var.xaxis.set_major_locator(ticker.MultipleLocator(max(1, round(span_min / 30))))
+        ax_var.xaxis.set_minor_locator(ticker.MultipleLocator(max(1, round(span_min / 30)) / 6))
         ax_var.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{int(x)}"))       
 
         path = out_dir / f"IC{ic:03d}.png"
