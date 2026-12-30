@@ -1075,7 +1075,7 @@ def plot_ica_topomaps(ica, picks=None, ncols=5, panel_size=(1.2, 1.5), **kwargs)
 def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
                         psd_args=None, figsize=(10, 6), dpi=200,
                         width_ratios=(8, 1), n_bins=50, max_epochs=None,
-                        t_window=None):
+                        t_window=None, bad_spans=None):
     """
     Plot the property panels of each IC (topo, PSD, epoch image, ERP,
     variance) and save one PNG per component.
@@ -1086,6 +1086,11 @@ def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
         Analysis window (start, stop) in seconds on the recording timeline
         (0 = first sample). Only this window feeds the panels; the time axes
         keep the absolute recording time. None uses the whole recording.
+    bad_spans : sequence of (float, float) | None
+        Bad ECoG spans (start, stop) in seconds on the recording timeline.
+        In the variance panel, epochs lying entirely inside a bad span are
+        drawn with a gray ``x`` marker and epochs only partially covered by a
+        bad span with a black ``x`` marker.
     """
     from bmi_free.viz.cortex import plot_topomap, build_montage
 
@@ -1109,7 +1114,23 @@ def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
         epochs = epochs[idx]
     src_data = epochs.get_data(picks='all')
     ep_times = epochs.times
-    t_min = epochs.events[:, 0] / epochs.info['sfreq'] / 60
+    ep_start_s = epochs.events[:, 0] / epochs.info['sfreq']
+    t_min = ep_start_s / 60
+    inside_mask = np.zeros(len(epochs), dtype=bool)
+    partial_mask = np.zeros(len(epochs), dtype=bool)
+    if bad_spans:
+        merged = []
+        for a, b in sorted((float(a), float(b)) for a, b in bad_spans if b > a):
+            if merged and a <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        ep_end_s = ep_start_s + duration
+        for a, b in merged:
+            inside = (ep_start_s >= a - 1e-6) & (ep_end_s <= b + 1e-6)
+            covered = (ep_end_s > a + 1e-6) & (ep_start_s < b - 1e-6)
+            inside_mask |= inside
+            partial_mask |= covered & ~inside
 
     psd = epochs.compute_psd(method='welch', picks='all', verbose="CRITICAL", **psd_args)
     psd_data, psd_freqs = psd.get_data(return_freqs=True)    # (n_epochs, n_ic, n_freqs)
@@ -1169,7 +1190,16 @@ def plot_ica_properties(ica, inst, out_dir, picks=None, duration=1.0,
         plt.setp(ax_erp.get_yticklabels(), visible=False)
 
         v_hi = np.percentile(var, 99) * 1.1
-        ax_var.scatter(t_min, var, s=1, c='k', linewidths=0)
+        normal_mask = ~(inside_mask | partial_mask)
+        if normal_mask.any():
+            ax_var.scatter(t_min[normal_mask], var[normal_mask], s=1, c='k',
+                           linewidths=0)
+        if partial_mask.any():
+            ax_var.scatter(t_min[partial_mask], var[partial_mask], s=8, c='k',
+                           marker='x', linewidths=0.6)
+        if inside_mask.any():
+            ax_var.scatter(t_min[inside_mask], var[inside_mask], s=8, c='gray',
+                           marker='x', linewidths=0.6)
         ax_var.set_ylim(0, v_hi)
         ax_var.set_xlabel("Time (min)")
         ax_var.set_ylabel("Variance")

@@ -331,7 +331,7 @@ def slice_features(
     block = tfr.info['description']
     t_start, video_duration = get_video_recording(block)
     t_end = t_start + video_duration
-    fps = import_fps(block=block, stage='quan')
+    fps = import_fps(block=block, stage='update')
 
     # ------------------------------------------------------------------ #
     # 2. TFR time axis and basic parameters

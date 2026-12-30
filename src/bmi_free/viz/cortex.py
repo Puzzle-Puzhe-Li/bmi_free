@@ -780,6 +780,7 @@ def plot_topomap_grid(
     cmap: str = "RdBu_r",
     show_colorbar: bool = True,
     cbar_label: str = "",
+    colorbar_pad: float = 0.02,
     row_labels: Optional[list[str]] = None,
     col_labels: Optional[list[str]] = None,
     row_title: Optional[str] = None,
@@ -789,8 +790,10 @@ def plot_topomap_grid(
     """Grid of topomaps for data of shape (62,), (col, 62) or (row, col, 62).
 
     ``share_lim`` is one of "all", "row", "col", "none" and controls how the
-    colour limits (and colorbars) are shared.  Extra keyword arguments are
-    forwarded to :func:`plot_topomap` (e.g. ``elec_color``, ``show_labels``).
+    colour limits (and colorbars) are shared. ``colorbar_pad`` is the gap
+    between the rightmost panel and a vertical colorbar, in units of the panel
+    width. Extra keyword arguments are forwarded to :func:`plot_topomap`
+    (e.g. ``elec_color``, ``show_labels``).
     """
     if share_lim not in ("all", "row", "col", "none"):
         raise ValueError('share_lim must be one of "all", "row", "col", "none"')
@@ -843,7 +846,8 @@ def plot_topomap_grid(
     row_label_w = 0.6 if has_row_labels else 0.0
     col_title_h = 0.35 if has_col_title else 0.0
     col_label_h = 0.4 if has_col_labels else 0.0
-    cbar_margin_w = 0.35 if (show_colorbar and share_lim in ("all", "row")) else 0.0
+    cbar_margin_w = (0.35 + 11.0 * max(0.0, colorbar_pad - 0.02) * panel_w
+                     if (show_colorbar and share_lim in ("all", "row")) else 0.0)
     cbar_margin_h = 0.35 if (show_colorbar and share_lim == "col") else 0.0
 
     n_grid_cols = n_col + int(has_row_title) + int(has_row_labels)
@@ -907,13 +911,15 @@ def plot_topomap_grid(
 
     if show_colorbar and share_lim == "all":
         host_ax = axes[0, n_col - 1]
-        cb = fig.colorbar(images[0, n_col - 1], cax=host_ax.inset_axes([1.02, 0.2, 0.05, 0.6]))
+        cb = fig.colorbar(images[0, n_col - 1],
+                          cax=host_ax.inset_axes([1.0 + colorbar_pad, 0.2, 0.05, 0.6]))
         if cbar_label:
             cb.set_label(cbar_label)
     elif show_colorbar and share_lim == "row":
         for i in range(n_row):
             host_ax = axes[i, n_col - 1]
-            cb = fig.colorbar(images[i, n_col - 1], cax=host_ax.inset_axes([1.02, 0.2, 0.05, 0.6]))
+            cb = fig.colorbar(images[i, n_col - 1],
+                              cax=host_ax.inset_axes([1.0 + colorbar_pad, 0.2, 0.05, 0.6]))
             if cbar_label:
                 cb.set_label(cbar_label)
     elif show_colorbar and share_lim == "col":

@@ -24,7 +24,9 @@ Manual blink annotations are the only independent link to ECoG. Different
 camera views judge eyelid closure at systematically different frames, so the
 fit carries one annotation-bias intercept per camera. Those biases are treated
 as a nuisance term and removed; the returned intercept is the balanced mean
-across cameras.
+across cameras. Annotations whose camera-corrected residual still exceeds
+``OUTLIER_RESIDUAL_MS`` are trimmed iteratively so isolated mis-annotations
+cannot skew the linear fit.
 """
 
 import json
@@ -34,6 +36,9 @@ import pandas as pd
 from matplotlib import colormaps
 from sklearn.linear_model import LinearRegression
 
+from bmi_free.annot import (ANNOT_KIND_BEHAV, ANNOT_KIND_INVOL,
+                            ANNOT_KIND_JITTER, ANNOT_KIND_KIN,
+                            ANNOT_KIND_MISS, read_annots, write_annots)
 from bmi_free.io import (
     get_blink_workspace_path,
     get_block_raw_path,
@@ -44,6 +49,15 @@ from bmi_free.io import (
 )
 
 SCHEMES = ((True, "mean"), (True, "median"), (False, "mean"), (False, "median"))
+
+# Annotation families whose onsets live on the video-derived timeline.
+VIDEO_DERIVED_KINDS = (ANNOT_KIND_INVOL, ANNOT_KIND_BEHAV, ANNOT_KIND_KIN,
+                       ANNOT_KIND_MISS, ANNOT_KIND_JITTER)
+
+# Annotations whose camera-corrected residual exceeds this limit (ms) are
+# excluded from the fit, and the model is refitted iteratively.
+OUTLIER_RESIDUAL_MS = 100.0
+OUTLIER_MAX_ITER = 10
 
 # One fixed colour per camera so every figure assigns the same colour to a camera.
 CAMERA_ORDER = ("F", "FO", "R", "RO", "B", "BO", "L", "LO")
@@ -171,15 +185,53 @@ def _fit_camera_coefs(video_time, sample_time, cameras):
     return float(coef[0]), intercept, offsets
 
 
-def fit_with_camera_bias(table):
-    """Fit a common slope plus one annotation-bias intercept per camera.
-
-    The reported intercept is the mean of the per-camera intercepts, so the
-    mapping does not depend on which cameras happened to annotate most blinks.
-    """
+def _camera_residual_ms(table, slope, intercept, offsets):
+    """Camera-corrected residuals (ms) of the annotations in ``table``."""
     video_time = table["video_time"].to_numpy(dtype=float)
     sample_time = table["sample_time"].to_numpy(dtype=float)
     cameras = table["camera"].to_numpy()
+    raw_ms = (sample_time - (slope * video_time + intercept)) * 1000.0
+    bias = np.array([offsets.get(c, 0.0) for c in cameras])
+    return raw_ms - bias * 1000.0
+
+
+def _trim_outliers(table, outlier_ms):
+    """Iteratively drop annotations whose camera-corrected residual is too large.
+
+    Each pass refits the common slope and per-camera biases, then removes the
+    annotations above ``outlier_ms`` until the kept set is stable. Returns
+    ``(kept_table, rejected_table)``.
+    """
+    kept = table.reset_index(drop=True)
+    rejected = []
+    for _ in range(OUTLIER_MAX_ITER):
+        slope, intercept, offsets = _fit_camera_coefs(
+            kept["video_time"].to_numpy(dtype=float),
+            kept["sample_time"].to_numpy(dtype=float),
+            kept["camera"].to_numpy())
+        residual_ms = _camera_residual_ms(kept, slope, intercept, offsets)
+        mask = np.abs(residual_ms) <= outlier_ms
+        if mask.all():
+            break
+        if mask.sum() < 3 or kept.loc[mask, "camera"].nunique() < 2:
+            break
+        rejected.append(kept.loc[~mask])
+        kept = kept.loc[mask].reset_index(drop=True)
+    rejected_df = (pd.concat(rejected, ignore_index=True)
+                   if rejected else table.iloc[0:0].copy())
+    return kept, rejected_df
+
+
+def _fit_camera_model(table, outlier_ms=None):
+    """Fit the camera-bias model, optionally trimming large residuals first."""
+    fit_table = table.reset_index(drop=True)
+    rejected = fit_table.iloc[0:0]
+    if outlier_ms is not None:
+        fit_table, rejected = _trim_outliers(fit_table, outlier_ms)
+
+    video_time = fit_table["video_time"].to_numpy(dtype=float)
+    sample_time = fit_table["sample_time"].to_numpy(dtype=float)
+    cameras = fit_table["camera"].to_numpy()
     if len(np.unique(cameras)) < 2:
         raise ValueError("At least two cameras are required for a camera model")
 
@@ -190,7 +242,7 @@ def fit_with_camera_bias(table):
     model.n_features_in_ = 1
 
     raw_ms = (sample_time - (slope * video_time + intercept)) * 1000.0
-    adjusted_ms = raw_ms - np.array([offsets[c] for c in cameras]) * 1000.0
+    adjusted_ms = _camera_residual_ms(fit_table, slope, intercept, offsets)
     camera_bias = pd.DataFrame({
         "camera": list(offsets.keys()),
         "bias_ms": [value * 1000.0 for value in offsets.values()],
@@ -198,7 +250,11 @@ def fit_with_camera_bias(table):
     }).sort_values("bias_ms").reset_index(drop=True)
     metrics = {
         "n_annotations": int(len(table)),
+        "n_used": int(len(fit_table)),
+        "n_rejected": int(len(rejected)),
         "n_blinks": int(table["blink_id"].nunique()),
+        "n_blinks_used": int(fit_table["blink_id"].nunique()),
+        "outlier_residual_ms": float(outlier_ms) if outlier_ms is not None else None,
         "slope": slope,
         "intercept_s": intercept,
         "rmse_annotation_raw_ms": float(np.sqrt(np.mean(raw_ms ** 2))),
@@ -207,24 +263,38 @@ def fit_with_camera_bias(table):
                                       camera_bias["bias_ms"].min())),
         "camera_bias": camera_bias.to_dict(orient="records"),
     }
+    return model, metrics, fit_table
+
+
+def fit_with_camera_bias(table, outlier_ms=None):
+    """Fit a common slope plus one annotation-bias intercept per camera.
+
+    The reported intercept is the mean of the per-camera intercepts, so the
+    mapping does not depend on which cameras happened to annotate most blinks.
+    When ``outlier_ms`` is given, annotations whose camera-corrected residual
+    exceeds that threshold are removed and the model is refitted iteratively.
+    """
+    model, metrics, _ = _fit_camera_model(table, outlier_ms=outlier_ms)
     return model, metrics
 
 
-def fit_frame_to_sample(block, fixed_fps=True, agg="mean"):
+def fit_frame_to_sample(block, fixed_fps=True, agg="mean",
+                        outlier_ms=OUTLIER_RESIDUAL_MS):
     """Fit the frame-index to sample-time mapping and return ``(model, metrics)``.
 
     ``model`` maps the time axis returned by :func:`frame_time` with the same
     ``fixed_fps`` and ``agg`` onto ECoG time (origin = first sample of the raw
-    recording).
+    recording). Outlier annotations above ``outlier_ms`` are trimmed before the
+    final fit; pass ``outlier_ms=None`` to keep every annotation.
     """
     table = blink_table(block, fixed_fps=fixed_fps, agg=agg)
-    model, metrics = fit_with_camera_bias(table)
+    model, metrics, kept = _fit_camera_model(table, outlier_ms=outlier_ms)
     metrics.update({
         "block": block,
         "scheme": scheme_name(fixed_fps, agg),
         "fixed_fps": bool(fixed_fps),
         "aggregation": agg,
-        "cv_rmse_ms": cross_validate(table, agg, True),
+        "cv_rmse_ms": cross_validate(kept, agg, True),
     })
     return model, metrics
 
@@ -326,6 +396,49 @@ def within_blink_spread(block, fixed_fps=True, agg="mean"):
         return np.array([]), 0
     spread_ms = ((grouped.max() - grouped.min()).loc[keep]).to_numpy(dtype=float) * 1000.0
     return spread_ms, int(len(keep))
+
+
+def remap_time(t, old_slope, old_intercept, new_slope, new_intercept):
+    """Map times from one video-to-ECoG model onto another.
+
+    ``t`` is a time (s) on the ECoG timeline under the old model. The returned
+    time is the same video instant on the ECoG timeline under the new model.
+    """
+    return new_intercept + new_slope * (
+        np.asarray(t, dtype=float) - old_intercept) / old_slope
+
+
+def remap_video_annotations(block, old_slope, old_intercept,
+                            new_slope, new_intercept):
+    """Re-time the video-derived annotation tables of a block after a re-sync.
+
+    Involvement, behavior, velocity peaks, tracking gaps and jitter keep their
+    position in video time: each onset is mapped through the old and new
+    models and each duration scales with the slope ratio. ECoG-derived tables
+    (bad segments, blink events) are left untouched. Returns the number of
+    remapped rows per table kind.
+    """
+    if old_slope == new_slope and old_intercept == new_intercept:
+        return {}
+    ratio = new_slope / old_slope
+    counts = {}
+    for kind in VIDEO_DERIVED_KINDS:
+        df = read_annots(block, kind)
+        if df.empty:
+            continue
+        onset = pd.to_numeric(df["onset"], errors="coerce")
+        duration = pd.to_numeric(df["duration"], errors="coerce")
+        ok = onset.notna()
+        if not ok.any():
+            continue
+        df.loc[ok, "onset"] = remap_time(
+            onset[ok].to_numpy(dtype=float), old_slope, old_intercept,
+            new_slope, new_intercept)
+        dur_ok = duration.notna()
+        df.loc[dur_ok, "duration"] = duration[dur_ok].to_numpy(dtype=float) * ratio
+        write_annots(block, df, kind)
+        counts[kind] = int(ok.sum())
+    return counts
 
 
 def time_base_deviation(block, agg="mean"):

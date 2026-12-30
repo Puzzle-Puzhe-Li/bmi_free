@@ -439,6 +439,12 @@ LOCAL_ANGVEL_COLUMNS = [
 _PELVIS_PTS = ['Sacrum', 'Back', 'Hip(L)', 'Hip(R)']
 _THORAX_PTS = ['Back', 'Neck', 'Shoulder(L)', 'Shoulder(R)']
 
+# Elbow/knee flexion angle band (deg) over which the limb twist is blended
+# back in: at or below LOW only the primary-axis swing speed is used, at or
+# above HIGH the full limb-frame speed is used, with a smoothstep between them.
+STRAIGHT_LIMB_LOW_DEG = 15.0
+STRAIGHT_LIMB_HIGH_DEG = 30.0
+
 LOCAL_ANGVEL_POINTS = {
     'Pelvis': _PELVIS_PTS,
     'Thorax': _PELVIS_PTS + ['Neck', 'Shoulder(L)', 'Shoulder(R)'],
@@ -485,6 +491,36 @@ def rot_speed(R: np.ndarray, dt: float) -> np.ndarray:
     c = (np.trace(D, axis1=1, axis2=2) - 1) / 2
     w = np.full(len(R), np.nan)
     w[1:] = np.degrees(np.arctan2(s, c)) / dt
+    return w
+
+
+def axis_swing_speed(primary: np.ndarray, R_trunk: np.ndarray,
+                     dt: float) -> np.ndarray:
+    """
+    Angular speed (deg/s) of a bone primary axis relative to the trunk frame.
+
+    The axis is expressed in the trunk frame at every frame and the angle
+    between consecutive directions is divided by dt; the first frame is NaN.
+    This part of the limb rotation remains well defined when the distal
+    segment is collinear with the proximal bone.
+
+    Parameters
+    ----------
+    primary : numpy.ndarray, shape (N, 3)
+        Primary bone axis in the world frame (e.g. Elbow−Shoulder).
+    R_trunk : numpy.ndarray, shape (N, 3, 3)
+        Trunk frame matrices (columns [e1, e2, e3]) in the world frame.
+    dt : float
+        Frame interval (seconds).
+
+    Returns
+    -------
+    numpy.ndarray, shape (N,)
+    """
+    axis_local = np.einsum('nji,nj->ni', R_trunk, normalize(primary))
+    cos_val = np.einsum('ni,ni->n', axis_local[1:], axis_local[:-1])
+    w = np.full(len(primary), np.nan)
+    w[1:] = np.degrees(np.arccos(np.clip(cos_val, -1.0, 1.0))) / dt
     return w
 
 
@@ -571,8 +607,15 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
              R_trunk^T @ R_arm.
     Hip      likewise, hip frame relative to the coarse Pelvis frame.
     Elbow/Knee  |dθ/dt| of the three-point flexion angle.
-    When the flexion angle approaches 0 (limb straight), the Shoulder/Hip
-    frames become unstable and can produce spikes.
+    When the elbow or knee flexion angle at either end of a frame interval is
+    below `STRAIGHT_LIMB_LOW_DEG`, the distal cross-arm is nearly collinear
+    with the bone axis, so the frame twist is ill-conditioned and can produce
+    spikes; the Shoulder/Hip speed then uses only the primary-axis swing
+    relative to the trunk frame (see `axis_swing_speed`), which drops the
+    unobservable twist about the bone axis. Between `STRAIGHT_LIMB_LOW_DEG`
+    and `STRAIGHT_LIMB_HIGH_DEG` the twist component is ramped back in with a
+    smoothstep weight, and at or above the high edge the full frame speed is
+    used. The blend keeps the speed continuous across the transition.
     """
     dt = 1.0 / fps if fps else float(np.median(np.diff(df_pos.index.to_numpy(dtype=float))))
 
@@ -597,9 +640,19 @@ def compute_local_angvel(df_pos: pd.DataFrame, fps: float = None) -> pd.DataFram
     for prox, mid, dist, R_trunk in limbs:
         for s in ('L', 'R'):
             p, m, d = f'{prox}({s})', f'{mid}({s})', f'{dist}({s})'
-            R_seg = make_frame(P[m] - P[p], P[d] - P[m])
-            out[p] = rot_speed(_T(R_trunk) @ R_seg, dt)
+            primary = P[m] - P[p]
+            R_seg = make_frame(primary, P[d] - P[m])
+            full = rot_speed(_T(R_trunk) @ R_seg, dt)
             bend = bend_angle(P[p], P[m], P[d])
+            swing = axis_swing_speed(primary, R_trunk, dt)
+            theta = np.full(len(bend), np.nan)
+            theta[1:] = np.minimum(bend[1:], bend[:-1])
+            t = np.clip((theta - STRAIGHT_LIMB_LOW_DEG) /
+                        (STRAIGHT_LIMB_HIGH_DEG - STRAIGHT_LIMB_LOW_DEG),
+                        0.0, 1.0)
+            weight = t * t * (3.0 - 2.0 * t)
+            twist = np.sqrt(np.maximum(full ** 2 - swing ** 2, 0.0))
+            out[p] = np.sqrt(swing ** 2 + (weight * twist) ** 2)
             w = np.full(len(bend), np.nan)
             w[1:] = np.abs(np.diff(bend)) / dt
             out[m] = w
@@ -672,7 +725,13 @@ def import_pos_ecog(block: str, fixed_fps: bool = True,
     df_coor = import_coor(block)
     time = ecog_frame_time(block, fixed_fps=fixed_fps, agg=agg)
     if len(time) != len(df_coor):
-        raise ValueError("Frame time axis and coordinate table differ in length")
+        # The coordinate table keeps the leading aligned-frame rows; trailing
+        # frames with too few cameras to triangulate have no coordinate row.
+        n = min(len(time), len(df_coor))
+        print(f"[kinematics] frame axis ({len(time)}) and coordinate table "
+              f"({len(df_coor)}) differ in length; using the first {n} rows")
+        time = time[:n]
+        df_coor = df_coor.iloc[:n]
 
     df_pos = pd.DataFrame(df_coor.to_numpy(dtype=float), index=time,
                           columns=df_coor.columns)
@@ -1220,11 +1279,17 @@ def miss_spans(block: str, pad: int = MISS_PAD_FRAMES) -> pd.DataFrame:
         'global_vel' or 'local_vel'.
     """
     df_coor = import_coor(block)
+    time = ecog_frame_time(block)
+    if len(time) != len(df_coor):
+        # The coordinate table keeps the leading aligned-frame rows; trailing
+        # frames with too few cameras to triangulate have no coordinate row.
+        n = min(len(time), len(df_coor))
+        print(f"[kinematics] frame axis ({len(time)}) and coordinate table "
+              f"({len(df_coor)}) differ in length; using the first {n} rows")
+        time = time[:n]
+        df_coor = df_coor.iloc[:n]
     ncams = df_coor.loc[:, (slice(None), 'ncams')]
     ncams.columns = ncams.columns.droplevel(1)
-    time = ecog_frame_time(block)
-    if len(time) != len(ncams):
-        raise ValueError("Frame time axis and coordinate table differ in length")
 
     missing = ncams.to_numpy(dtype=float) < MISS_MIN_CAMERAS
     # A keypoint is also unusable when one of its coordinates is missing, even

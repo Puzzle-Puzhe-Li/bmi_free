@@ -541,13 +541,11 @@ def import_ecog_prep(block, monkey=None, postfix='_prep', **kwargs):
     
     from mne.io import read_raw_bdf
 
-    def _get_tmax():
-        tmax = raw.annotations.to_data_frame(time_format=None).set_index('description')['onset']['BAD_ACQ_SKIP'].min()
-        return tmax
-    
     fname = path['ecog'] / 'prep' / f'ecog_{block}{postfix}.bdf'
     raw = read_raw_bdf(fname, verbose='CRITICAL', **kwargs)
-    raw.crop(tmax=_get_tmax(), include_tmax=False)
+    if 'BAD_ACQ_SKIP' in raw.annotations.description:
+        tmax = raw.annotations.to_data_frame(time_format=None).set_index('description')['onset']['BAD_ACQ_SKIP'].min()
+        raw.crop(tmax=tmax, include_tmax=False)
     raw.set_montage(import_montage(), verbose='CRITICAL')
     raw.info['description'] = block
     return raw
