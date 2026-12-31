@@ -11,9 +11,9 @@ and all with the columns of `ANNOT_COLUMNS`:
 ``annots_ecog_<block>.csv``
     ECoG bad segments (``type='ecog'``, description ``bad_motion``,
     ``bad_unknown`` or another ``bad*`` label).
-``annots_invol_<block>.csv``
-    Limb-involvement segments (``type='involvement'``, description holds the
-    class: ``Static``, ``Partial-body`` or ``Whole-body``).
+``annots_loco_<block>.csv``
+    Locomotion segments (``type='locomotion'``, description holds the class:
+    ``Static``, ``Non-locomotor`` or ``Locomotor``).
 ``annots_behav_<block>.csv``
     Behavior segments (``type='behavior'``, description holds the behavior
     class, e.g. ``Walking``).
@@ -47,14 +47,14 @@ ANNOT_TYPES = [
     'ica',            # ICA blink markers (channel = component name, description = 'blink')
     'global_vel',     # global-velocity bad segments
     'local_vel',      # local-velocity bad segments
-    'involvement',    # limb-involvement segments (description = class label)
+    'locomotion',     # locomotion segments (description = class label)
     'tracking',       # manually marked tracking jitter
     'behavior',       # behavior labels
 ]
 
 # Table kinds of `get_annots_path`, one per annotation family.
 ANNOT_KIND_ECOG = 'ecog'      # ECoG bad segments
-ANNOT_KIND_INVOL = 'invol'    # limb-involvement segments
+ANNOT_KIND_LOCO = 'loco'      # locomotion segments
 ANNOT_KIND_BEHAV = 'behav'    # behavior segments
 ANNOT_KIND_JITTER = 'jitter'  # manually marked tracking jitter
 ANNOT_KIND_SYNC = 'sync'      # video_recording anchor
@@ -62,7 +62,7 @@ ANNOT_KIND_BLINK = 'blink'    # detected blink events (local, rebuildable)
 ANNOT_KIND_MISS = 'miss'      # per-keypoint tracking gaps
 ANNOT_KIND_KIN = 'kin'        # detected velocity peaks (type global_vel / local_vel)
 
-ANNOT_KINDS = (ANNOT_KIND_ECOG, ANNOT_KIND_INVOL, ANNOT_KIND_BEHAV,
+ANNOT_KINDS = (ANNOT_KIND_ECOG, ANNOT_KIND_LOCO, ANNOT_KIND_BEHAV,
                ANNOT_KIND_JITTER, ANNOT_KIND_SYNC, ANNOT_KIND_BLINK,
                ANNOT_KIND_MISS, ANNOT_KIND_KIN)
 
@@ -390,9 +390,9 @@ def set_jitter_segments(block, segments):
     _set_category_segments(block, seg, ANNOT_KIND_JITTER, 'tracking')
 
 
-def get_involvement_segments(block):
+def get_locomotion_segments(block):
     """
-    Limb-involvement segments of a block from the involvement table.
+    Limb-locomotion segments of a block from the locomotion table.
 
     Parameters
     ----------
@@ -403,14 +403,14 @@ def get_involvement_segments(block):
     -------
     pandas.DataFrame
         Columns ``onset``, ``duration`` and ``description`` (the class label:
-        ``Static``, ``Partial-body`` or ``Whole-body``), sorted by onset.
+        ``Static``, ``Non-locomotor`` or ``Locomotor``), sorted by onset.
     """
-    return _get_category_segments(block, ANNOT_KIND_INVOL, 'involvement')
+    return _get_category_segments(block, ANNOT_KIND_LOCO, 'locomotion')
 
 
-def set_involvement_segments(block, segments):
+def set_locomotion_segments(block, segments):
     """
-    Replace every involvement row of a block.
+    Replace every locomotion row of a block.
 
     Parameters
     ----------
@@ -420,7 +420,7 @@ def set_involvement_segments(block, segments):
         Columns ``onset``, ``duration`` and ``description`` (the class label),
         in seconds on the block's raw acquisition (BDF) timeline.
     """
-    _set_category_segments(block, segments, ANNOT_KIND_INVOL, 'involvement')
+    _set_category_segments(block, segments, ANNOT_KIND_LOCO, 'locomotion')
 
 
 def get_behavior_segments(block):

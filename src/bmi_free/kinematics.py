@@ -46,12 +46,13 @@ keypoint name.
 
 import numpy as np
 import pandas as pd
+from pathlib import Path
 from scipy.interpolate import Akima1DInterpolator
 from scipy.signal import find_peaks
 
 from bmi_free.annot import (ANNOT_COLUMNS, ANNOT_KIND_KIN, ANNOT_KIND_MISS,
                             get_annots_path, get_behavior_segments,
-                            get_involvement_segments, get_jitter_segments,
+                            get_locomotion_segments, get_jitter_segments,
                             get_video_recording, read_annots, write_annots)
 from bmi_free.io import import_coor, path
 from bmi_free.sync import frame_time, load_sync_model
@@ -870,6 +871,18 @@ def resample_kinematics(df_kin: pd.DataFrame,
     return df_out
 
 
+def kinematics_suffix(fps: float | None) -> str:
+    """Filename suffix: empty for native sampling, ``_resampled_<fps>hz`` otherwise."""
+    return '' if fps is None else f'_resampled_{float(fps):g}hz'
+
+
+def kinematics_table_path(block: str, kind: str = 'global',
+                          fps: float | None = None) -> Path:
+    """Path of one kinematics table (native or resampled)."""
+    return (path['movement'] / 'kinematics'
+            / f'kinematics_{kind}_{block}{kinematics_suffix(fps)}.csv')
+
+
 def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
                     overwrite: bool = True, progress=None) -> dict:
     """
@@ -881,8 +894,10 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     after the resampling would smooth the motion, so the order matters. Two CSV
     files are written to the block's recon directory:
 
-        kinematics_global_<block>.csv   velocity / acceleration vectors
-        kinematics_local_<block>.csv    local angular speed / acceleration
+        kinematics_global_<block>.csv                    native sampling
+        kinematics_local_<block>.csv                     native sampling
+        kinematics_global_<block>_resampled_<fps>hz.csv  resampled sampling
+        kinematics_local_<block>_resampled_<fps>hz.csv   resampled sampling
 
     Parameters
     ----------
@@ -915,7 +930,8 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     emit('计算局部运动学…')
     df_local = compute_local_kinematics(df_pos)
 
-    if fps is None:
+    requested_native = fps is None
+    if requested_native:
         fps = 1.0 / float(np.median(np.diff(df_pos.index.to_numpy(dtype=float))))
         emit(f'保留原采样 {fps:g} Hz…')
     else:
@@ -926,8 +942,9 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
     emit('保存…')
     out_dir = path['movement'] / 'kinematics'
     out_dir.mkdir(parents=True, exist_ok=True)
-    path_global = out_dir / f'kinematics_global_{block}.csv'
-    path_local = out_dir / f'kinematics_local_{block}.csv'
+    saved_fps = None if requested_native else float(fps)
+    path_global = kinematics_table_path(block, 'global', saved_fps)
+    path_local = kinematics_table_path(block, 'local', saved_fps)
     for file, df in ((path_global, df_global), (path_local, df_local)):
         if overwrite or not file.exists():
             df.to_csv(file, encoding='utf-8-sig')
@@ -1095,7 +1112,7 @@ def save_velocity_peaks(block: str, percentile: float = PEAK_PERCENTILE,
                         exclude_miss: bool = False,
                         exclude_jitter: bool = False,
                         behaviors: list = None,
-                        involvements: list = None,
+                        locomotions: list = None,
                         supplement: bool = False) -> dict:
     """
     Detect and save the velocity peaks of a block.
@@ -1123,9 +1140,9 @@ def save_velocity_peaks(block: str, percentile: float = PEAK_PERCENTILE,
     behaviors : list of str, optional
         Keep only the peaks inside the segments of these behavior classes; empty
         or None means no behavior restriction.
-    involvements : list of str, optional
-        Keep only the peaks inside the segments of these involvement classes;
-        empty or None means no involvement restriction. Behavior and involvement
+    locomotions : list of str, optional
+        Keep only the peaks inside the segments of these locomotion classes;
+        empty or None means no locomotion restriction. Behavior and locomotion
         criteria intersect when both are given.
     supplement : bool
         Merge the detected peaks into the saved ones instead of replacing them,
@@ -1139,15 +1156,15 @@ def save_velocity_peaks(block: str, percentile: float = PEAK_PERCENTILE,
         Peak counts of both kinds, the kin table path and the applied options.
     """
     behaviors = list(behaviors or [])
-    involvements = list(involvements or [])
+    locomotions = list(locomotions or [])
 
     include_spans = []
     if behaviors:
         include_spans.append(_segment_spans(get_behavior_segments(block),
                                             behaviors))
-    if involvements:
-        include_spans.append(_segment_spans(get_involvement_segments(block),
-                                            involvements))
+    if locomotions:
+        include_spans.append(_segment_spans(get_locomotion_segments(block),
+                                            locomotions))
     jitter_spans = _segment_spans(get_jitter_segments(block)) if exclude_jitter else []
     miss = import_miss_spans(block) if exclude_miss else None
 
@@ -1155,7 +1172,7 @@ def save_velocity_peaks(block: str, percentile: float = PEAK_PERCENTILE,
     info = dict(block=block, percentile=percentile,
                 min_distance_s=min_distance_s, exclude_miss=exclude_miss,
                 exclude_jitter=exclude_jitter, behaviors=behaviors,
-                involvements=involvements, supplement=supplement)
+                locomotions=locomotions, supplement=supplement)
 
     rows = []
     for kind, quantity in PEAK_QUANTITIES.items():

@@ -36,7 +36,7 @@ import pandas as pd
 from matplotlib import colormaps
 from sklearn.linear_model import LinearRegression
 
-from bmi_free.annot import (ANNOT_KIND_BEHAV, ANNOT_KIND_INVOL,
+from bmi_free.annot import (ANNOT_KIND_BEHAV, ANNOT_KIND_LOCO,
                             ANNOT_KIND_JITTER, ANNOT_KIND_KIN,
                             ANNOT_KIND_MISS, read_annots, write_annots)
 from bmi_free.io import (
@@ -51,7 +51,7 @@ from bmi_free.io import (
 SCHEMES = ((True, "mean"), (True, "median"), (False, "mean"), (False, "median"))
 
 # Annotation families whose onsets live on the video-derived timeline.
-VIDEO_DERIVED_KINDS = (ANNOT_KIND_INVOL, ANNOT_KIND_BEHAV, ANNOT_KIND_KIN,
+VIDEO_DERIVED_KINDS = (ANNOT_KIND_LOCO, ANNOT_KIND_BEHAV, ANNOT_KIND_KIN,
                        ANNOT_KIND_MISS, ANNOT_KIND_JITTER)
 
 # Annotations whose camera-corrected residual exceeds this limit (ms) are
@@ -412,7 +412,7 @@ def remap_video_annotations(block, old_slope, old_intercept,
                             new_slope, new_intercept):
     """Re-time the video-derived annotation tables of a block after a re-sync.
 
-    Involvement, behavior, velocity peaks, tracking gaps and jitter keep their
+    Locomotion, behavior, velocity peaks, tracking gaps and jitter keep their
     position in video time: each onset is mapped through the old and new
     models and each duration scales with the slope ratio. ECoG-derived tables
     (bad segments, blink events) are left untouched. Returns the number of

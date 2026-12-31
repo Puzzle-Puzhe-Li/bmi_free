@@ -781,6 +781,8 @@ def plot_topomap_grid(
     show_colorbar: bool = True,
     cbar_label: str = "",
     colorbar_pad: float = 0.02,
+    colorbar_kwarg: Optional[dict] = None,
+    grid_kwarg: Optional[dict] = None,
     row_labels: Optional[list[str]] = None,
     col_labels: Optional[list[str]] = None,
     row_title: Optional[str] = None,
@@ -792,7 +794,9 @@ def plot_topomap_grid(
     ``share_lim`` is one of "all", "row", "col", "none" and controls how the
     colour limits (and colorbars) are shared. ``colorbar_pad`` is the gap
     between the rightmost panel and a vertical colorbar, in units of the panel
-    width. Extra keyword arguments are forwarded to :func:`plot_topomap`
+    width. ``colorbar_kwarg`` is forwarded to :func:`Figure.colorbar` and
+    ``grid_kwarg`` to :meth:`Figure.add_gridspec` (e.g. ``top``, ``hspace``).
+    Extra keyword arguments are forwarded to :func:`plot_topomap`
     (e.g. ``elec_color``, ``show_labels``).
     """
     if share_lim not in ("all", "row", "col", "none"):
@@ -870,12 +874,14 @@ def plot_topomap_grid(
     )
 
     none_cbar = show_colorbar and share_lim == "none"
+    grid_kwarg = dict(grid_kwarg or {})
+    grid_kwarg.setdefault("wspace", 0.5 if none_cbar else 0.05)
+    grid_kwarg.setdefault("hspace", 0.01)
     gs = fig.add_gridspec(
         n_grid_rows, n_grid_cols,
         width_ratios=width_ratios,
         height_ratios=height_ratios,
-        wspace=0.5 if none_cbar else 0.05,
-        hspace=0.01,
+        **grid_kwarg,
     )
 
     col0 = int(has_row_title) + int(has_row_labels)
@@ -909,19 +915,24 @@ def plot_topomap_grid(
             for im in ax.get_images():
                 images[i, j] = im
 
+    cb_kw = dict(colorbar_kwarg or {})
+    cb_label = cb_kw.pop("label", cbar_label)
+
     if show_colorbar and share_lim == "all":
         host_ax = axes[0, n_col - 1]
         cb = fig.colorbar(images[0, n_col - 1],
-                          cax=host_ax.inset_axes([1.0 + colorbar_pad, 0.2, 0.05, 0.6]))
-        if cbar_label:
-            cb.set_label(cbar_label)
+                          cax=host_ax.inset_axes([1.0 + colorbar_pad, 0.2, 0.05, 0.6]),
+                          **cb_kw)
+        if cb_label:
+            cb.set_label(cb_label)
     elif show_colorbar and share_lim == "row":
         for i in range(n_row):
             host_ax = axes[i, n_col - 1]
             cb = fig.colorbar(images[i, n_col - 1],
-                              cax=host_ax.inset_axes([1.0 + colorbar_pad, 0.2, 0.05, 0.6]))
-            if cbar_label:
-                cb.set_label(cbar_label)
+                              cax=host_ax.inset_axes([1.0 + colorbar_pad, 0.2, 0.05, 0.6]),
+                              **cb_kw)
+            if cb_label:
+                cb.set_label(cb_label)
     elif show_colorbar and share_lim == "col":
         for j in range(n_col):
             host_ax = axes[n_row - 1, j]
@@ -929,9 +940,10 @@ def plot_topomap_grid(
                 images[n_row - 1, j],
                 cax=host_ax.inset_axes([0.0, -0.05, 1.0, 0.05]),
                 orientation="horizontal",
+                **cb_kw,
             )
-            if cbar_label:
-                cb.set_label(cbar_label)
+            if cb_label:
+                cb.set_label(cb_label)
 
     if has_col_labels:
         if len(col_labels) != n_col:

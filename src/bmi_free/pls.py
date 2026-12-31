@@ -20,7 +20,7 @@ from bmi_free.features import (
     select_coors, select_features, select_features_and_coors,
     shuffle_X
 )
-from bmi_free.plot import palette
+from bmi_free.plot import palette, monkey_label
 from bmi_free.utils import Tag, p2aster
 import matplotlib.pyplot as plt, seaborn as sns
 from datetime import timezone
@@ -447,7 +447,7 @@ def pls_keypoint(
     feature_selection=None,
     if_export=False,
     shuffle_dims=None,
-    involvement=None
+    locomotion=None
 ):
     """
     Core workflow of single-keypoint PLS regression.
@@ -480,8 +480,8 @@ def pls_keypoint(
         Whether to export predictions.
     shuffle_dims : tuple, optional
         Feature dimensions to shuffle.
-    involvement : str, optional
-        Involvement selection criterion.
+    locomotion : str, optional
+        Locomotion selection criterion.
 
     Returns
     -------
@@ -536,7 +536,7 @@ def pls_keypoint(
     else:
 
         frame_times = features.metadata['frame_times']
-        coor_selection = select_coors(block, keypoint, frame_times, involvement=involvement)
+        coor_selection = select_coors(block, keypoint, frame_times, locomotion=locomotion)
         features_keypoint, df_vel_keypoint = select_features_and_coors(
             features,
             df,
@@ -650,7 +650,7 @@ def pls_keypoints(
     scale_X=False,
     scale_y=False,
     shuffle_dims=None,
-    involvement=None,
+    locomotion=None,
     if_export=False,
     if_log_r=False,
     save_items=['r_test'],
@@ -686,8 +686,8 @@ def pls_keypoints(
         Whether to z-score standardize y.
     shuffle_dims : tuple, optional
         Feature dimensions to shuffle.
-    involvement : str, optional
-        Involvement selection criterion.
+    locomotion : str, optional
+        Locomotion selection criterion.
     if_export : bool
         Whether to export the prediction results as EDF.
     if_log_r : bool
@@ -732,7 +732,7 @@ def pls_keypoints(
                 feature_selection=feature_selection,
                 if_export=if_export,
                 shuffle_dims=shuffle_dims,
-                involvement=involvement
+                locomotion=locomotion
             ) for keypoint in keypoints
         )
     else:
@@ -751,7 +751,7 @@ def pls_keypoints(
                 feature_selection=feature_selection,
                 if_export=if_export,
                 shuffle_dims=shuffle_dims,
-                involvement=involvement
+                locomotion=locomotion
             ) for keypoint in keypoints
         ]
 
@@ -1018,9 +1018,13 @@ def _infer_x(data):
     else:
         return keys[0]
     
-def plot_r(data, plot_fun=sns.barplot, rot_x=False, **kwargs):
+def plot_r(data, plot_fun=sns.barplot, rot_x=False, ax=None, ylim=(0, .8),
+           legend=True, legend_title='Monkey', **kwargs):
     """
     Plot PLS r values as a bar plot or other statistical plot.
+
+    The monkey colors are fixed by ``palette['monkey']`` and the legend shows
+    the display labels from ``monkey_label`` (e.g. ``'Mk. A'``).
 
     Parameters
     ----------
@@ -1030,6 +1034,14 @@ def plot_r(data, plot_fun=sns.barplot, rot_x=False, **kwargs):
         Plotting function, default sns.barplot.
     rot_x : bool
         If True, rotate the x-axis tick labels.
+    ax : matplotlib.axes.Axes, optional
+        Axes to draw on; if None, use the current axes and size the figure.
+    ylim : tuple of float, optional
+        Y-axis limits, default (0, 0.8).
+    legend : bool
+        If True, draw the monkey legend.
+    legend_title : str
+        Title of the legend.
     **kwargs
         Extra arguments forwarded to plot_fun. Supports the special
         arguments:
@@ -1041,28 +1053,43 @@ def plot_r(data, plot_fun=sns.barplot, rot_x=False, **kwargs):
 
     if 'keypoint' in df_r.index.names:
         df_r = df_r.reset_index(['keypoint']).reset_index()
+    df_r = df_r.copy()
+    if 'monkey' in df_r.columns:
+        df_r['monkey'] = df_r['monkey'].map(monkey_label)
     x = kwargs.pop('x', _infer_x(df_r))
     y = kwargs.pop('y', 'r')
     n_x = df_r[x].unique().size if x is not None else 1
+    monkey_palette = {monkey_label(k): v for k, v in palette['monkey'].items()}
+    palette_arg = kwargs.pop('palette', monkey_palette)
 
+    standalone = ax is None
+    if standalone:
+        ax = plt.gca()
+    else:
+        plt.sca(ax)
     plot_fun(
         data=df_r,
         x=x,
         y=y,
         hue='monkey',
-        palette=palette['monkey'],
+        palette=palette_arg,
+        legend=legend,
+        ax=ax,
         **kwargs
     )
-    if kwargs.get('legend', True):
-        plt.legend(title='Monkey', ncol=2)
+    if legend:
+        handles, labels = ax.get_legend_handles_labels()
+        if handles:
+            ax.legend(handles, labels, title=legend_title, ncol=2)
 
-    plt.yticks(minor=True, ticks=np.arange(0, 1, 0.05))
-    plt.ylim(0, .8)
+    ax.set_yticks(np.arange(0, 1, 0.05), minor=True)
+    ax.set_ylim(*ylim)
     
-    if plt.gcf().axes.index(plt.gca()) == 0:
+    if standalone and plt.gcf().axes.index(ax) == 0:
         plt.gcf().set_size_inches(n_x * 0.5, 3)
     if x == 'keypoint' or rot_x:
-        plt.xticks(rotation=30, ha='right')
+        ax.tick_params(axis='x', labelrotation=30)
+        plt.setp(ax.get_xticklabels(), ha='right')
 
 
 def stat_r(data, ctrl_group=None):

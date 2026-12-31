@@ -15,6 +15,8 @@ Common domain terms used consistently across the project.
 | channel | Label of an ECoG channel, e.g., `L11` or `R11`. |
 | electrode | A single recording contact on the ECoG array. |
 | `video_recording` | Anchor (annotation type `config`) of the video recording on the block's ECoG timeline: `onset` = video frame 0, `duration` = video length. |
+| locomotion | Annotation family (`annots_loco_<block>.csv`, `kind='loco'`, type `locomotion`) labelling the animal's locomotion state on the block timeline. |
+| `Static` / `Non-locomotor` / `Locomotor` | Locomotion classes stored in the `description` column of the locomotion table: no movement, movement without displacement, and movement that displaces the body. |
 
 ## Timeline definition
 
@@ -46,7 +48,7 @@ Conventions:
 - The analysis window for ICA fitting and blink detection is the video
   recording window `[onset, onset + duration]`; it replaces the former 30-minute
   sample window.
-- All other rows (ECoG bad segments, involvement, kinematics bad spans) store
+- All other rows (ECoG bad segments, locomotion, kinematics bad spans) store
   `onset` on the same ECoG timeline. Each block has one table per annotation
   family in `data/annots/`, selected with the `kind` argument of
   `bmi_free.annot`: `annots_sync_<block>.csv` (`kind='sync'`: the
@@ -70,7 +72,7 @@ The workflow for turning a raw block into a preprocessed dataset:
 5. Annotate blink frames.
 6. Sync the video to the EEG using the blink frames (this rewrites the `video_recording` anchor).
 7. Compute global and local kinematics.
-8. Annotate involvement / behavior types.
+8. Annotate locomotion / behavior types.
 9. Repeat n times: ICA + nearby re-referencing, manually mark bad segments, remove bad segments.
 10. Produce the preprocessed data.
 

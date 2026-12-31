@@ -128,7 +128,8 @@ def _names_to_indices(name_pairs, keypoints, bridge_missing=True, k=None, verbos
     `bridge_missing` is True and the entries are 2-node edges, a missing keypoint
     of degree 2 (a pass-through in a chain, e.g. an elbow between shoulder and
     wrist) is "collapsed": its two surviving neighbours are bridged so the
-    chain does not break into two disconnected stubs.
+    chain does not break into two disconnected stubs. When `Back` is missing,
+    the torso chain is kept connected by linking `Neck` and `Sacrum` directly.
 
     Parameters
     ----------
@@ -179,6 +180,16 @@ def _names_to_indices(name_pairs, keypoints, bridge_missing=True, k=None, verbos
                 existing.add((a, b))
                 if verbose:
                     print(f"bridging {a}-{b} (missing keypoint: {keypoint})")
+
+        # Back is often absent from reduced keypoint sets; keep the torso chain
+        # connected by linking Neck and Sacrum directly.
+        key = tuple(sorted(('Neck', 'Sacrum')))
+        if ('Back' not in present and 'Neck' in present and 'Sacrum' in present
+                and key not in existing):
+            result.append([keypoint_index['Neck'], keypoint_index['Sacrum']])
+            existing.add(key)
+            if verbose:
+                print("bridging Neck-Sacrum (missing keypoint: Back)")
 
     if not result:
         if k is None:

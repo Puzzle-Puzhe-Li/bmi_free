@@ -33,6 +33,20 @@ from itertools import product, combinations
 
 KEYPOINT_ABBREVIATIONS = {'Shoulder': 'Shldr'}    # long keypoint names, shortened for narrow labels
 
+MONKEY_LABELS = {'A': 'Mk. A', 'B': 'Mk. B', 'C': 'Mk. C'}
+
+
+def monkey_label(name):
+    """Display label of a monkey, e.g. ``'A'`` or ``'Monkey A'`` -> ``'Mk. A'``."""
+    text = str(name).strip()
+    if text in MONKEY_LABELS:
+        return MONKEY_LABELS[text]
+    if text.lower().startswith('monkey '):
+        text = text.split(' ', 1)[1]
+    if text in MONKEY_LABELS:
+        return MONKEY_LABELS[text]
+    return f'Mk. {text}' if len(text) == 1 else text
+
 
 def keypoint_label(name):
     """Display label of a keypoint, e.g. ``'Shoulder(L)'`` becomes ``'Shldr. (L)'``.

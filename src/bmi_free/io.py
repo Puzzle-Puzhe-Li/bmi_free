@@ -491,7 +491,7 @@ def import_annots(file, type=None, subset=None):
         `bmi_free.annot.get_annots_path`.
     type : str, optional
         If provided, keep only the rows whose ``type`` column equals it
-        (e.g. 'ecog', 'involvement', 'tracking').
+        (e.g. 'ecog', 'locomotion', 'tracking').
     subset : list of str, optional
         Case-insensitive glob patterns matched against ``description``; both
         ``'bad*'`` and ``'bad_*'`` select every ``bad*`` label. None means no
