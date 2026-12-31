@@ -5,6 +5,6 @@ legend.columnspacing: 1.0
 legend.framealpha: 0.6
 legend.handlelength: 1.0
 legend.handletextpad: 0.5
-font.family: Dengxian
+font.family: DejaVu Sans
 font.size: 8
 pdf.fonttype: 42

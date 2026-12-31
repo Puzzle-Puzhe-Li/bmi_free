@@ -963,8 +963,9 @@ FMAX = 150.0
 GEOM_FMIN = 1.0
 N_COMP = 10
 TRAIN_FRAC = 0.7
-LOCO_CONDITIONS = ('All', 'Locomotor')
+LOCO_CONDITIONS = ('Locomotor', 'Walking')
 LOCO_LABELS = ('Static', 'Non-locomotor', 'Locomotor')
+SESSION_CONDITIONS = ('Locomotor', 'Walking')
 
 
 # ---------------------------------------------------------------------------
@@ -2015,6 +2016,331 @@ def evaluate_config(blocks, params: dict, *, time_range: tuple = TIME_RANGE,
                         for future in futures:
                             rows.extend(future.result())
         del X, features
+    return pd.DataFrame(rows)
+
+
+def selected_session_blocks(block: str) -> list:
+    """Selected blocks of the session containing ``block``.
+
+    Blocks are chosen from ``data_info.csv`` with ``selected == 1`` and the
+    same two-character session prefix; only blocks with a prep BDF are kept.
+    """
+    prefix = block[:2]
+    df_info = import_data_info(if_select=False)
+    out = []
+    for b, row in df_info.iterrows():
+        b = str(b)
+        if not b.startswith(prefix):
+            continue
+        if 'selected' in df_info.columns and int(row['selected']) != 1:
+            continue
+        prep = data_path['ecog'] / 'prep' / f'ecog_{b}_prep.bdf'
+        if prep.exists():
+            out.append(b)
+    if not out:
+        raise ValueError(f'No selected prep block found for session of {block}')
+    return out
+
+
+def _condition_time_mask(block: str, times_abs: np.ndarray,
+                         condition: str) -> np.ndarray:
+    """Boolean mask of frames covered by one locomotion or behavior condition."""
+    times_abs = np.asarray(times_abs, dtype=float)
+    if condition == 'All':
+        return np.ones(len(times_abs), dtype=bool)
+    if condition in LOCO_LABELS:
+        path = Path(get_annots_path(block, ANNOT_KIND_LOCO))
+        kind = 'locomotion'
+    else:
+        path = Path(get_annots_path(block, ANNOT_KIND_BEHAV))
+        kind = 'behavior'
+    mask = np.zeros(len(times_abs), dtype=bool)
+    if not path.exists():
+        return mask
+    df = import_annots(path, type=kind, subset=[condition])
+    for _, row in df.iterrows():
+        onset = float(row['onset'])
+        end = onset + float(row['duration'])
+        mask |= (times_abs >= onset) & (times_abs <= end)
+    return mask
+
+
+def _build_session_compact(blocks, params: dict, *, time_range: tuple,
+                           n_time_bins: int, conditions, cache_dir,
+                           frame_stride: int, target_kind: str,
+                           quantity: str, kinematics_fps, progress=None):
+    """Build per-block compact feature arrays restricted to condition frames."""
+    per_block = []
+    for block in blocks:
+        if progress is not None:
+            progress(f'{block}: compute/load TFR {tfr_params_label(params)}')
+        tfr = compute_block_tfr(block, params, cache_dir=cache_dir)
+        baseline = static_baseline(block, params, cache_dir=cache_dir, tfr=tfr)
+        if list(baseline['ch_names']) != list(tfr.ch_names):
+            raise ValueError(
+                f"baseline channels of session {block[:2]} differ from {block}")
+        features, X = build_features(tfr, block, params,
+                                     time_range=time_range,
+                                     n_time_bins=n_time_bins,
+                                     baseline=baseline)
+        del tfr
+        frame_times = features.metadata['frame_times'].to_numpy(dtype=float)
+        finite_x = np.empty(len(X), dtype=bool)
+        for i in range(0, len(X), 4000):
+            finite_x[i:i + 4000] = np.isfinite(X[i:i + 4000]).all(axis=(1, 2, 3))
+        bad_idx = select_features(features)
+        not_bad = np.zeros(len(features), dtype=bool)
+        not_bad[bad_idx] = True
+
+        targets = make_targets(
+            load_kinematics(block, target_kind, fps=kinematics_fps), quantity)
+        aligned, align_info = align_targets(features, block, targets)
+        t_start, video_duration = get_video_recording(block)
+        if progress is not None:
+            progress(f'{block}: alignment {align_info}')
+
+        times_abs = frame_times + t_start
+        union_mask = np.zeros(len(features), dtype=bool)
+        for condition in conditions:
+            union_mask |= _condition_time_mask(block, times_abs, condition)
+        grid = np.ones(len(features), dtype=bool)
+        if frame_stride > 1:
+            grid = np.zeros(len(features), dtype=bool)
+            grid[::frame_stride] = True
+        idx = np.flatnonzero(union_mask & grid)
+        per_block.append({
+            'block': block,
+            'X': X[idx].copy(),
+            'frame_times': frame_times[idx].copy(),
+            'finite_x': finite_x[idx].copy(),
+            'not_bad': not_bad[idx].copy(),
+            'aligned': aligned.iloc[idx].reset_index(drop=True),
+            't_start': float(t_start),
+            'video_duration': float(video_duration) if video_duration else None,
+            'time_start': float(frame_times.min()),
+        })
+        del features, X, aligned
+    return per_block
+
+
+def _evaluate_merged_keypoint(per_block, keypoint: str, condition: str, *,
+                              n_components: int, train_frac: float,
+                              n_inner_folds: int, purge_s: float,
+                              min_frames: int = 200):
+    """Evaluate one keypoint with all selected session blocks merged."""
+    block_data = []
+    for entry in per_block:
+        block = entry['block']
+        times = entry['frame_times']
+        y = entry['aligned'][keypoint].to_numpy(dtype=float)
+        if condition == 'All':
+            coor_idx = select_coors(block, keypoint, times)
+        elif condition in LOCO_LABELS:
+            coor_idx = select_coors(block, keypoint, times,
+                                    locomotion=condition)
+        else:
+            coor_idx = select_coors(block, keypoint, times,
+                                    behavior=condition)
+        coor_mask = np.zeros(len(times), dtype=bool)
+        coor_mask[coor_idx] = True
+        miss_drop = miss_outlier_mask(block, keypoint, times, y)
+        sel = (entry['finite_x'] & entry['not_bad'] & coor_mask
+               & np.isfinite(y) & ~miss_drop)
+        if entry['video_duration'] and entry['video_duration'] > 0:
+            split_time = float(train_frac) * float(entry['video_duration'])
+        else:
+            split_time = None
+        block_data.append({'block': block, 'X': entry['X'], 'times': times,
+                           'y': y, 'sel': sel, 'split_time': split_time,
+                           'time_start': entry['time_start']})
+
+    total_sel = sum(int(b['sel'].sum()) for b in block_data)
+    if total_sel < min_frames:
+        return []
+
+    train_pairs = []
+    test_pairs = []
+    for bi, b in enumerate(block_data):
+        sel_idx = np.flatnonzero(b['sel'])
+        if len(sel_idx) == 0:
+            continue
+        times = b['times']
+        st = b['split_time']
+        if st is None:
+            t0, t1 = float(times[sel_idx[0]]), float(times[sel_idx[-1]])
+            st = t0 + train_frac * (t1 - t0)
+        b['split_time'] = st
+        tr = sel_idx[times[sel_idx] < st]
+        tr = tr[times[tr] <= st - purge_s]
+        te = sel_idx[times[sel_idx] >= st]
+        if len(tr):
+            train_pairs.append((bi, tr))
+        if len(te):
+            test_pairs.append((bi, te))
+
+    n_train = sum(len(idx) for _, idx in train_pairs)
+    n_test = sum(len(idx) for _, idx in test_pairs)
+    if n_train < 20 or n_test < 20:
+        return []
+
+    def _gather(pairs):
+        parts = [gather_features(block_data[bi]['X'], idx)
+                 for bi, idx in pairs if len(idx)]
+        return np.concatenate(parts, axis=0) if parts else None
+
+    def _gather_y(pairs):
+        parts = [block_data[bi]['y'][idx]
+                 for bi, idx in pairs if len(idx)]
+        return np.concatenate(parts) if parts else np.array([])
+
+    train_entries = []
+    offset = 0
+    for bi, idx in train_pairs:
+        train_entries.append((bi, idx, offset))
+        offset += len(idx)
+    inner_pred = np.full(n_train, np.nan)
+    for k in range(n_inner_folds):
+        val_pairs = []
+        tr_pairs_k = []
+        for bi, idx, _ in train_entries:
+            b = block_data[bi]
+            times = b['times'][idx]
+            t_lo = float(b['time_start'])
+            t_hi = float(b['split_time']) - purge_s
+            if t_hi <= t_lo:
+                continue
+            edges = np.linspace(t_lo, t_hi, n_inner_folds + 1)
+            v0, v1 = float(edges[k]), float(edges[k + 1])
+            if k == n_inner_folds - 1:
+                val_mask = (times >= v0) & (times <= v1)
+            else:
+                val_mask = (times >= v0) & (times < v1)
+            val_local = idx[val_mask]
+            tr_local = idx[(times < v0 - purge_s) | (times > v1 + purge_s)]
+            if len(val_local):
+                val_pairs.append((bi, val_local))
+            if len(tr_local):
+                tr_pairs_k.append((bi, tr_local))
+        if not val_pairs or sum(len(idx) for _, idx in tr_pairs_k) < 20:
+            continue
+        X_tr = _gather(tr_pairs_k)
+        y_tr = _gather_y(tr_pairs_k)
+        X_va = _gather(val_pairs)
+        if X_tr is None or X_va is None:
+            continue
+        pred = fit_pls_predict(X_tr, y_tr, X_va, n_components)
+        del X_tr, X_va
+        lookup = {bi: (idx, off) for bi, idx, off in train_entries}
+        pos = 0
+        for bi, val_idx in val_pairs:
+            p = pred[pos:pos + len(val_idx)]
+            pos += len(val_idx)
+            idx, off = lookup[bi]
+            loc = np.searchsorted(idx, val_idx)
+            inner_pred[off + loc] = p
+
+    y_train_all = _gather_y(train_pairs)
+    m_inner = metrics(y_train_all, inner_pred)
+    X_tr = _gather(train_pairs)
+    X_te = _gather(test_pairs)
+    y_tr = _gather_y(train_pairs)
+    y_te = _gather_y(test_pairs)
+    y_pred = fit_pls_predict(X_tr, y_tr, X_te, n_components)
+    del X_tr, X_te
+    m_test = metrics(y_te, y_pred)
+    return [{
+        'n_train': int(n_train), 'n_test': int(n_test),
+        'n_inner': int(np.isfinite(inner_pred).sum()),
+        'state': condition,
+        'r_inner': m_inner['r'], 'rmse_inner': m_inner['rmse'],
+        'nrmse_inner': m_inner['nrmse'], 'r2_inner': m_inner['r2'],
+        'r_test': m_test['r'], 'rmse_test': m_test['rmse'],
+        'nrmse_test': m_test['nrmse'], 'r2_test': m_test['r2'],
+        'bias_test': m_test['bias'], 'slope_test': m_test['slope'],
+        'y_std_test': float(np.std(y_te)),
+    }]
+
+
+def evaluate_session_config(blocks, params: dict, *,
+                            time_range: tuple = TIME_RANGE,
+                            n_time_bins: int = N_TIME_BINS,
+                            conditions=SESSION_CONDITIONS,
+                            n_components: int = N_COMP,
+                            train_frac: float = TRAIN_FRAC,
+                            n_inner_folds: int = 3,
+                            purge_s: float | None = None, cache_dir=None,
+                            target_kind: str = 'global',
+                            quantity: str = 'vel_norm',
+                            frame_stride: int = 1, n_jobs: int = 6,
+                            kinematics_fps: float | None = 10.0,
+                            progress=None) -> pd.DataFrame:
+    """Evaluate PLS after merging all selected blocks of each session.
+
+    Each element of ``blocks`` is a representative block of one session; the
+    actual blocks are resolved from ``data_info.csv`` (``selected == 1``) and
+    merged into one model per keypoint and state. Only ``Locomotor`` and
+    ``Walking`` states are produced.
+    """
+    if purge_s is None:
+        purge_s = (abs(float(time_range[1]) - float(time_range[0]))
+                   + _tfr_window_support(params) + 0.05)
+    config_cols = {
+        'tfr_label': tfr_params_label(params),
+        'method': params['method'],
+        'freq_space': params['freq_space'],
+        'n_cycles_mode': params['n_cycles_mode'],
+        'n_cycles_fixed': (float(params['n_cycles'][0])
+                           if params['n_cycles_mode'] == 'fixed' else np.nan),
+        't_window': params['t_window'],
+        'time_bandwidth': params['time_bandwidth'],
+        'time_range': f'[{time_range[0]:.2f},{time_range[1]:.2f})',
+        'time_start': float(time_range[0]),
+        'time_end': float(time_range[1]),
+        'window_width': float(time_range[1] - time_range[0]),
+        'n_time_bins': int(n_time_bins),
+        'time_step': float((time_range[1] - time_range[0]) / n_time_bins),
+    }
+    rows = []
+    for representative in blocks:
+        selected = selected_session_blocks(representative)
+        if progress is not None:
+            progress(f"{representative}: merged blocks {', '.join(selected)}")
+        per_block = _build_session_compact(
+            selected, params, time_range=time_range,
+            n_time_bins=n_time_bins, conditions=conditions,
+            cache_dir=cache_dir, frame_stride=frame_stride,
+            target_kind=target_kind, quantity=quantity,
+            kinematics_fps=kinematics_fps, progress=progress)
+        keypoints = (list(per_block[0]['aligned'].columns)
+                     if per_block else [])
+        for condition in conditions:
+            def run_keypoint(keypoint, condition=condition):
+                out = _evaluate_merged_keypoint(
+                    per_block, keypoint, condition,
+                    n_components=n_components, train_frac=train_frac,
+                    n_inner_folds=n_inner_folds, purge_s=purge_s)
+                base = {'block': representative,
+                        'blocks': '+'.join(selected),
+                        'monkey': representative[:1],
+                        'keypoint': keypoint,
+                        'condition': condition,
+                        'reference_frame': target_kind}
+                base.update(config_cols)
+                for row in out:
+                    row.update(base)
+                return out
+
+            if n_jobs is None or n_jobs <= 1:
+                for keypoint in keypoints:
+                    rows.extend(run_keypoint(keypoint))
+            else:
+                with threadpool_limits(limits=1):
+                    with ThreadPoolExecutor(max_workers=int(n_jobs)) as ex:
+                        futures = [ex.submit(run_keypoint, keypoint)
+                                   for keypoint in keypoints]
+                        for future in futures:
+                            rows.extend(future.result())
+        del per_block
     return pd.DataFrame(rows)
 
 
