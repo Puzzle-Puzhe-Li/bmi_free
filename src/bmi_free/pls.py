@@ -144,29 +144,59 @@ def contiguous_time_folds(times: np.ndarray, n_folds: int, purge_s: float,
 
 
 # ---------------------------------------------------------------------------
+# Analysis frame grid
+# ---------------------------------------------------------------------------
+def _analysis_grid_mask(frame_times, analysis_fps: float | None = 10.0):
+    """Boolean mask selecting frames on a uniform ``analysis_fps`` time grid.
+
+    The native video frame rate is not necessarily an integer, so the grid is
+    built in seconds and each grid time picks the nearest available frame.
+    ``analysis_fps=None`` keeps every native frame.
+    """
+    frame_times = np.asarray(frame_times, dtype=float)
+    if analysis_fps is None or float(analysis_fps) <= 0:
+        return np.ones(len(frame_times), dtype=bool)
+    mask = np.zeros(len(frame_times), dtype=bool)
+    if len(frame_times) == 0:
+        return mask
+    fps = float(analysis_fps)
+    t0 = float(frame_times[0])
+    grid_times = np.arange(t0, float(frame_times[-1]) + 1e-9, 1.0 / fps)
+    if len(grid_times) == 0:
+        grid_times = np.array([t0])
+    pos = np.searchsorted(frame_times, grid_times, side='left')
+    left = np.clip(pos - 1, 0, len(frame_times) - 1)
+    right = np.clip(pos, 0, len(frame_times) - 1)
+    choose = np.where(
+        np.abs(frame_times[left] - grid_times)
+        <= np.abs(frame_times[right] - grid_times),
+        left, right)
+    mask[choose] = True
+    return mask
+
+
+# ---------------------------------------------------------------------------
 # Single-block single-keypoint evaluation kernel
 # ---------------------------------------------------------------------------
 def evaluate_keypoint(X: np.ndarray, y: np.ndarray, frame_times: np.ndarray,
                       sel_mask: np.ndarray, *, n_components: int = N_COMP,
                       train_frac: float = TRAIN_FRAC, n_inner_folds: int = 3,
                       purge_s: float = 1.15, states: np.ndarray | None = None,
-                      frame_stride: int = 1, min_frames: int = 200,
-                      base: dict | None = None,
+                      analysis_fps: float | None = 10.0,
+                      min_frames: int = 200, base: dict | None = None,
                       split_time: float | None = None):
     """Evaluate one keypoint with a fixed time split, purge and inner CV.
 
     The train/test boundary is fixed on the analysis time axis (independent of
     keypoint masks) so all keypoints share the same test period. Masks only
-    remove samples inside each period.
+    remove samples inside each period. Frames are sampled on a uniform
+    ``analysis_fps`` grid (default 10 Hz; ``None`` keeps all native frames).
     """
     base = {} if base is None else dict(base)
     rows = []
     frame_times = np.asarray(frame_times, dtype=float)
     sel_mask = np.asarray(sel_mask, dtype=bool)
-    grid = np.ones(len(frame_times), dtype=bool)
-    if frame_stride > 1:
-        grid = np.zeros(len(frame_times), dtype=bool)
-        grid[::frame_stride] = True
+    grid = _analysis_grid_mask(frame_times, analysis_fps)
     sel = np.flatnonzero(sel_mask & grid & np.isfinite(y))
     if len(sel) < min_frames:
         return rows
@@ -330,7 +360,7 @@ def _condition_time_mask(block: str, times_abs: np.ndarray,
 
 def _build_compact_features(blocks, params: dict, *, time_range: tuple,
                             n_time_bins: int, conditions, cache_dir,
-                            frame_stride: int, target_kind: str,
+                            analysis_fps: float | None, target_kind: str,
                             quantity: str, kinematics_fps,
                             use_saved_tfr: bool = True, progress=None):
     """Build per-block compact feature arrays restricted to condition frames.
@@ -393,10 +423,7 @@ def _build_compact_features(blocks, params: dict, *, time_range: tuple,
         union_mask = np.zeros(len(features), dtype=bool)
         for condition in conditions:
             union_mask |= _condition_time_mask(block, times_abs, condition)
-        grid = np.ones(len(features), dtype=bool)
-        if frame_stride > 1:
-            grid = np.zeros(len(features), dtype=bool)
-            grid[::frame_stride] = True
+        grid = _analysis_grid_mask(frame_times, analysis_fps)
         idx = np.flatnonzero(union_mask & grid)
         per_block.append({
             'block': block,
@@ -573,7 +600,7 @@ def evaluate_config(block, params: dict, *,
                     purge_s: float | None = None, cache_dir=None,
                     target_kind: str = 'global',
                     quantity: str = 'vel_norm',
-                    frame_stride: int = 1, n_jobs: int = 6,
+                    analysis_fps: float | None = 10.0, n_jobs: int = 6,
                     kinematics_fps: float | None = 10.0,
                     use_saved_tfr: bool = True,
                     save_weights: bool = False, weights_dir=None,
@@ -583,7 +610,9 @@ def evaluate_config(block, params: dict, *,
     ``block`` accepts a single block id, a session id (expanded to its
     ``selected == 1`` blocks), or an iterable of block/session ids. Blocks in
     the same session group are merged into one model per keypoint and state.
-    Only ``Locomotor`` and ``Walking`` states are produced.
+    Only ``Locomotor`` and ``Walking`` states are produced. Features are
+    evaluated on a uniform 10 Hz analysis grid by default (``analysis_fps=10.0``;
+    set ``None`` to keep every native video frame).
 
     By default the normalized TFR already saved in ``data/ecog/tfr/tfr_<block>.h5``
     is read and no TFR is recomputed; pass ``use_saved_tfr=False`` only for
@@ -624,7 +653,7 @@ def evaluate_config(block, params: dict, *,
         per_block = _build_compact_features(
             selected, params, time_range=time_range,
             n_time_bins=n_time_bins, conditions=condition_list,
-            cache_dir=cache_dir, frame_stride=frame_stride,
+            cache_dir=cache_dir, analysis_fps=analysis_fps,
             target_kind=target_kind, quantity=quantity,
             kinematics_fps=kinematics_fps,
             use_saved_tfr=use_saved_tfr, progress=progress)
@@ -734,7 +763,8 @@ def evaluate_config(block, params: dict, *,
                 'train_frac': float(train_frac),
                 'purge_s': float(purge_s),
                 'n_inner_folds': int(n_inner_folds),
-                'frame_stride': int(frame_stride),
+                'analysis_fps': (None if analysis_fps is None
+                                 else float(analysis_fps)),
                 'kinematics_fps': (None if kinematics_fps is None
                                    else float(kinematics_fps)),
                 'time_range': [float(time_range[0]), float(time_range[1])],
