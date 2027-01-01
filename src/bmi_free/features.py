@@ -292,6 +292,7 @@ def slice_features(
     amp_feature=False,
     if_show: bool = False,
     apply_baseline: bool = False,
+    normalized: bool = False,
 ) -> "mne.timefrequency.EpochTFRArray":
     """Slice a TFR object frame by frame and organize a
     (frame, channel, freq, time) feature matrix.
@@ -324,6 +325,9 @@ def slice_features(
         If True, call ``show_features(X)`` to visualize.
     apply_baseline : bool
         If True, apply baseline correction to the TFR data.
+    normalized : bool
+        If True, ``tfr`` already stores normalized dB z-scores (as saved in
+        ``data/ecog/tfr/tfr_<block>.h5``), so no dB conversion is applied.
 
     Returns
     -------
@@ -397,9 +401,12 @@ def slice_features(
     # 6. Extract TFR data, select frequencies, convert to power_dB
     #    tfr_data shape: (n_channels, n_freqs_sel, n_tfr_times)
     # ------------------------------------------------------------------ #
-    power_db = 10.0 * np.log10(np.maximum(tfr.data, 1e-30))
+    if normalized:
+        power_db = np.asarray(tfr.data, dtype=np.float32)
+    else:
+        power_db = 10.0 * np.log10(np.maximum(tfr.data, 1e-30))
 
-    if apply_baseline:
+    if apply_baseline and not normalized:
         tfr._data = power_db
         df_loco = import_annots(get_annots_path(block, ANNOT_KIND_LOCO),
                                 type='locomotion', subset=['Static'])
@@ -1580,20 +1587,25 @@ def load_saved_tfr(block: str):
 def build_features(tfr, block: str, params: dict,
                    time_range: tuple = TIME_RANGE,
                    n_time_bins: int = N_TIME_BINS,
-                   baseline: dict | None = None):
+                   baseline: dict | None = None,
+                   normalized: bool = False):
     """Slice a TFR into (frames, channels, freqs, time bins) and normalize.
 
-    Returns the MNE features object and its float32 data array. The Static
-    baseline is applied per (channel, frequency) after the dB conversion done
-    inside ``slice_features``.
+    Returns the MNE features object and its float32 data array. When
+    ``normalized`` is False the Static baseline is applied per (channel,
+    frequency) after the dB conversion done inside ``slice_features``. When
+    ``normalized`` is True the TFR is already a saved dB z-score map.
     """
     t0, t1 = time_range
     time_step = (t1 - t0) / n_time_bins
-    features = slice_features(tfr, time_range=(t0, t1), time_step=time_step)
+    features = slice_features(tfr, time_range=(t0, t1), time_step=time_step,
+                              normalized=normalized)
     X = features.data
     if X.dtype != np.float32:
         X = X.astype(np.float32, copy=False)
     if baseline is not None:
+        if normalized:
+            raise ValueError('baseline must be None when normalized=True')
         mean = np.asarray(baseline['mean'], dtype=np.float32)
         std = np.asarray(baseline['std'], dtype=np.float32)
         X -= mean[None, :, :, None]

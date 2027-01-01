@@ -33,8 +33,8 @@ from bmi_free.annot import (ANNOT_KIND_BEHAV, ANNOT_KIND_LOCO,
                             get_annots_path, get_video_recording)
 from bmi_free.features import (N_TIME_BINS, TIME_RANGE, align_targets,
                                build_features, compute_block_tfr,
-                               load_kinematics, make_targets,
-                               miss_outlier_mask, select_coors,
+                               load_kinematics, load_saved_tfr,
+                               make_targets, miss_outlier_mask, select_coors,
                                select_features, static_baseline,
                                tfr_params_label, _tfr_window_support)
 from bmi_free.io import import_annots, import_data_info, path as data_path
@@ -331,21 +331,48 @@ def _condition_time_mask(block: str, times_abs: np.ndarray,
 def _build_compact_features(blocks, params: dict, *, time_range: tuple,
                             n_time_bins: int, conditions, cache_dir,
                             frame_stride: int, target_kind: str,
-                            quantity: str, kinematics_fps, progress=None):
-    """Build per-block compact feature arrays restricted to condition frames."""
+                            quantity: str, kinematics_fps,
+                            use_saved_tfr: bool = True, progress=None):
+    """Build per-block compact feature arrays restricted to condition frames.
+
+    By default the normalized TFR already saved in ``data/ecog/tfr/tfr_<block>.h5``
+    is read; no TFR is recomputed. Set ``use_saved_tfr=False`` only for
+    parameter sweeps that require recomputation from the prep BDF.
+    """
     per_block = []
     for block in blocks:
-        if progress is not None:
-            progress(f'{block}: compute/load TFR {tfr_params_label(params)}')
-        tfr = compute_block_tfr(block, params, cache_dir=cache_dir)
-        baseline = static_baseline(block, params, cache_dir=cache_dir, tfr=tfr)
-        if list(baseline['ch_names']) != list(tfr.ch_names):
-            raise ValueError(
-                f"baseline channels of session {block[:2]} differ from {block}")
-        features, X = build_features(tfr, block, params,
-                                     time_range=time_range,
-                                     n_time_bins=n_time_bins,
-                                     baseline=baseline)
+        if use_saved_tfr:
+            if progress is not None:
+                progress(f'{block}: load saved TFR {tfr_params_label(params)}')
+            tfr = load_saved_tfr(block)
+            if isinstance(tfr, (list, tuple)):
+                tfr = tfr[0]
+            expected_freqs = np.asarray(params['freqs'], dtype=float)
+            if (not np.allclose(np.asarray(tfr.freqs, dtype=float),
+                                expected_freqs, atol=1e-6)
+                    or not np.isclose(float(tfr.info['sfreq']),
+                                      float(params['tfr_sfreq']))):
+                raise ValueError(
+                    f'Saved TFR for {block} does not match the requested TFR '
+                    'parameters; set use_saved_tfr=False to recompute.')
+            tfr.info['description'] = block
+            features, X = build_features(tfr, block, params,
+                                         time_range=time_range,
+                                         n_time_bins=n_time_bins,
+                                         baseline=None, normalized=True)
+        else:
+            if progress is not None:
+                progress(f'{block}: compute TFR {tfr_params_label(params)}')
+            tfr = compute_block_tfr(block, params, cache_dir=cache_dir)
+            baseline = static_baseline(block, params, cache_dir=cache_dir,
+                                       tfr=tfr)
+            if list(baseline['ch_names']) != list(tfr.ch_names):
+                raise ValueError(
+                    f"baseline channels of session {block[:2]} differ from {block}")
+            features, X = build_features(tfr, block, params,
+                                         time_range=time_range,
+                                         n_time_bins=n_time_bins,
+                                         baseline=baseline)
         del tfr
         frame_times = features.metadata['frame_times'].to_numpy(dtype=float)
         finite_x = np.empty(len(X), dtype=bool)
@@ -548,6 +575,7 @@ def evaluate_config(block, params: dict, *,
                     quantity: str = 'vel_norm',
                     frame_stride: int = 1, n_jobs: int = 6,
                     kinematics_fps: float | None = 10.0,
+                    use_saved_tfr: bool = True,
                     save_weights: bool = False, weights_dir=None,
                     progress=None) -> pd.DataFrame:
     """Evaluate PLS for one or more blocks or sessions.
@@ -556,6 +584,10 @@ def evaluate_config(block, params: dict, *,
     ``selected == 1`` blocks), or an iterable of block/session ids. Blocks in
     the same session group are merged into one model per keypoint and state.
     Only ``Locomotor`` and ``Walking`` states are produced.
+
+    By default the normalized TFR already saved in ``data/ecog/tfr/tfr_<block>.h5``
+    is read and no TFR is recomputed; pass ``use_saved_tfr=False`` only for
+    parameter sweeps that require recomputation.
 
     When ``save_weights`` is True, one ``.npz`` file per evaluation group and
     quantity is written to ``weights_dir`` with the final PLS coefficients,
@@ -594,7 +626,8 @@ def evaluate_config(block, params: dict, *,
             n_time_bins=n_time_bins, conditions=condition_list,
             cache_dir=cache_dir, frame_stride=frame_stride,
             target_kind=target_kind, quantity=quantity,
-            kinematics_fps=kinematics_fps, progress=progress)
+            kinematics_fps=kinematics_fps,
+            use_saved_tfr=use_saved_tfr, progress=progress)
         keypoints = (list(per_block[0]['aligned'].columns)
                      if per_block else [])
         if per_block:
@@ -644,7 +677,8 @@ def evaluate_config(block, params: dict, *,
                         'monkey': representative[:1],
                         'keypoint': keypoint,
                         'condition': condition,
-                        'reference_frame': target_kind}
+                        'reference_frame': target_kind,
+                        'quantity': quantity}
                 base.update(config_cols)
                 for row in out:
                     row.update(base)
@@ -706,6 +740,7 @@ def evaluate_config(block, params: dict, *,
                 'time_range': [float(time_range[0]), float(time_range[1])],
                 'n_time_bins': int(n_time_bins),
                 'tfr_params': tfr_info,
+                'tfr_source': 'saved' if use_saved_tfr else 'computed',
                 'config_cols': config_cols,
                 'weight_axes': ['keypoint', 'state', 'channel',
                                 'frequency', 'time'],
