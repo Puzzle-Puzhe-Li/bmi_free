@@ -672,6 +672,11 @@ def select_features(features):
     """
     Select valid feature frames based on bad-segment annotations.
 
+    ``bad_motion``, ``bad_unknown`` and any other ``bad*`` label except
+    ``bad_thresh`` exclude the overlapping feature frames. ``bad_thresh`` is
+    per-channel threshold output used only for Static baseline normalization
+    and is ignored here.
+
     Parameters
     ----------
     features : mne.time_frequency.EpochsTFRArray
@@ -693,6 +698,7 @@ def select_features(features):
 
     df_bad = import_annots(get_annots_path(block, ANNOT_KIND_ECOG),
                            type='ecog', subset=['bad*'])
+    df_bad = df_bad[df_bad['description'].astype(str).str.lower() != 'bad_thresh']
     selection = select_epoch(frame_times + tmin + t_start, frame_times + tmax + t_start,
                              df_bad['onset'], df_bad['onset'] + df_bad['duration'])
     
