@@ -66,6 +66,65 @@ def keypoint_label(name):
     return text
 
 
+def _infer_x(data):
+    """Infer the x-axis column for PLS result plots."""
+    keys = [i for i in data.columns if i not in ['r', 'monkey', 'keypoint']]
+    return keys[0] if keys else 'keypoint'
+
+
+def plot_r(data, plot_fun=None, rot_x=False, ax=None, ylim=(0, .8),
+           legend=True, legend_title='Monkey', **kwargs):
+    """Plot PLS r values as a bar plot or other statistical plot.
+
+    The monkey colors are fixed by ``palette['monkey']`` and the legend shows
+    the display labels from ``monkey_label`` (e.g. ``'Mk. A'``). ``data`` can
+    be a result DataFrame or a CSV path.
+    """
+    import seaborn as sns
+
+    if plot_fun is None:
+        plot_fun = sns.barplot
+    df_r = pd.read_csv(data) if isinstance(data, (str, Path)) else data.copy()
+    if 'keypoint' in df_r.index.names:
+        df_r = df_r.reset_index(['keypoint']).reset_index()
+    if 'monkey' in df_r.columns:
+        df_r['monkey'] = df_r['monkey'].map(monkey_label)
+    x = kwargs.pop('x', _infer_x(df_r))
+    y = kwargs.pop('y', 'r')
+    n_x = df_r[x].unique().size if x is not None else 1
+    monkey_palette = {monkey_label(k): v for k, v in palette['monkey'].items()}
+    palette_arg = kwargs.pop('palette', monkey_palette)
+
+    standalone = ax is None
+    if standalone:
+        ax = plt.gca()
+    else:
+        plt.sca(ax)
+    plot_fun(
+        data=df_r,
+        x=x,
+        y=y,
+        hue='monkey',
+        palette=palette_arg,
+        legend=legend,
+        ax=ax,
+        **kwargs
+    )
+    if legend:
+        handles, labels = ax.get_legend_handles_labels()
+        if handles:
+            ax.legend(handles, labels, title=legend_title, ncol=2)
+
+    ax.set_yticks(np.arange(0, 1, 0.05), minor=True)
+    ax.set_ylim(*ylim)
+
+    if standalone and plt.gcf().axes.index(ax) == 0:
+        plt.gcf().set_size_inches(n_x * 0.5, 3)
+    if x == 'keypoint' or rot_x:
+        ax.tick_params(axis='x', labelrotation=30)
+        plt.setp(ax.get_xticklabels(), ha='right')
+
+
 def plot_cube_faces(data, cmap='viridis', vmin=None, vmax=None,
                      elev=25, azim=-45, figsize=(8, 8),
                      title=None, ax=None):

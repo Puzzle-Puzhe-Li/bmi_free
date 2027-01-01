@@ -960,6 +960,7 @@ def save_kinematics(block: str, fps: float = KINEMATICS_FPS,
 PEAK_PERCENTILE = 90               # peak height threshold: this percentile of one trace
 PEAK_MIN_DISTANCE_S = 0.3          # minimum separation between two peaks (s)
 PEAK_DESCRIPTION = 'peak'          # description of a peak event row
+MISS_OUTLIER_Z = 5.0               # robust z above which a frame inside a miss gap is ignored
 
 PEAK_QUANTITIES = {'global': 'vel_norm', 'local': 'angvel'}
 
@@ -1060,6 +1061,36 @@ def _time_in_spans(time: np.ndarray, spans: list) -> np.ndarray:
     return mask
 
 
+def _miss_outlier_mask(time: np.ndarray, values: np.ndarray, spans: list,
+                       z_threshold: float = MISS_OUTLIER_Z) -> np.ndarray:
+    """
+    Frames inside tracking gaps whose value is a robust outlier.
+
+    Only frames lying in a keypoint's ``bad_miss`` span and deviating from the
+    median of the clean frames by more than ``z_threshold`` robust SDs
+    (1.4826 * MAD) are flagged; other miss frames stay untouched.
+    """
+    values = np.asarray(values, dtype=float)
+    drop = np.zeros(len(values), dtype=bool)
+    if not spans:
+        return drop
+    in_miss = _time_in_spans(np.asarray(time, dtype=float), spans)
+    finite = np.isfinite(values)
+    ref = values[finite & ~in_miss]
+    if ref.size < 20:
+        ref = values[finite]
+    if ref.size < 3:
+        return drop
+    med = float(np.median(ref))
+    mad = 1.4826 * float(np.median(np.abs(ref - med)))
+    if not np.isfinite(mad) or mad <= 1e-12:
+        mad = float(np.std(ref))
+    if not np.isfinite(mad) or mad <= 1e-12:
+        return drop
+    z = np.abs(values - med) / mad
+    return in_miss & finite & (z > float(z_threshold))
+
+
 def _merge_peak_rows(existing: pd.DataFrame, new: pd.DataFrame,
                      tolerance: float = PEAK_MIN_DISTANCE_S) -> pd.DataFrame:
     """
@@ -1135,6 +1166,8 @@ def save_velocity_peaks(block: str, percentile: float = PEAK_PERCENTILE,
         Minimum distance between peaks in seconds, default 0.3.
     exclude_miss : bool
         Drop the peaks that fall in a keypoint's own ``bad_miss`` tracking gap.
+        When False the gap is kept, but outlier frames inside it are ignored
+        before detection.
     exclude_jitter : bool
         Drop the peaks that fall in a tracking-jitter segment.
     behaviors : list of str, optional
@@ -1166,7 +1199,7 @@ def save_velocity_peaks(block: str, percentile: float = PEAK_PERCENTILE,
         include_spans.append(_segment_spans(get_locomotion_segments(block),
                                             locomotions))
     jitter_spans = _segment_spans(get_jitter_segments(block)) if exclude_jitter else []
-    miss = import_miss_spans(block) if exclude_miss else None
+    miss = import_miss_spans(block)
 
     out_dir = path['movement'] / 'kinematics'
     info = dict(block=block, percentile=percentile,
@@ -1184,15 +1217,28 @@ def save_velocity_peaks(block: str, percentile: float = PEAK_PERCENTILE,
         df_kin = pd.read_csv(source, encoding='utf-8-sig', header=[0, 1],
                              index_col=0)
 
+        miss_rows = miss.loc[miss['type'] == f'{kind}_vel']
+        miss_spans = {str(keypoint): _segment_spans(group)
+                      for keypoint, group in miss_rows.groupby('channel')}
         exclude_spans = {}
-        if miss is not None:
-            miss_rows = miss.loc[miss['type'] == f'{kind}_vel']
-            for keypoint, group in miss_rows.groupby('channel'):
-                exclude_spans[str(keypoint)] = _segment_spans(group)
+        if exclude_miss:
+            for keypoint, spans in miss_spans.items():
+                exclude_spans[keypoint] = spans
         if jitter_spans:
             for keypoint in df_kin.columns.get_level_values(0).unique():
                 exclude_spans[keypoint] = (exclude_spans.get(keypoint, [])
                                            + jitter_spans)
+
+        time = df_kin.index.to_numpy(dtype=float)
+        df_kin = df_kin.copy()
+        for keypoint, spans in miss_spans.items():
+            if keypoint in df_kin.columns.get_level_values(0):
+                values = df_kin[keypoint][quantity].to_numpy(dtype=float)
+                drop = _miss_outlier_mask(time, values, spans)
+                if drop.any():
+                    values = values.copy()
+                    values[drop] = np.nan
+                    df_kin[keypoint, quantity] = values
 
         df_peaks = detect_velocity_peaks(df_kin, quantity,
                                          percentile=percentile,

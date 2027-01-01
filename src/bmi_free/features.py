@@ -2,14 +2,9 @@
 features.py
 -----------
 Time-frequency representation (TFR) utilities, feature slicing, session TFR
-extraction/normalization and PLS evaluation helpers.
+extraction/normalization and feature-selection helpers.
 
-Public functions
-----------------
-compute_tfr(raw, freqs, method, **kwargs)  →  mne.time_frequency.RawTFRArray
-slice_features(tfr, annots, ...)           →  Features
-extract_session_tfr(block, params)         →  saves normalized block TFRs
-evaluate_config(blocks, params, ...)       →  PLS evaluation table
+PLS evaluation lives in :mod:`bmi_free.pls`.
 """
 
 from __future__ import annotations
@@ -23,10 +18,7 @@ from typing import Literal
 
 import numpy as np, pandas as pd
 import matplotlib.pyplot as plt
-import pickle
 
-from scipy.stats import pearsonr
-from sklearn.cross_decomposition import PLSRegression
 from threadpoolctl import threadpool_limits
 
 from bmi_free.annot import (ANNOT_KIND_BEHAV, ANNOT_KIND_ECOG,
@@ -35,7 +27,7 @@ from bmi_free.annot import (ANNOT_KIND_BEHAV, ANNOT_KIND_ECOG,
                             get_video_recording)
 from bmi_free.io import (import_annots, import_data_info, import_ecog_prep,
                          import_fps, path as data_path)
-from bmi_free.utils import select_epoch, shuffle
+from bmi_free.utils import select_epoch
 
 import mne
 
@@ -815,144 +807,12 @@ def miss_outlier_mask(block, keypoint, times, values,
     return drop
 
 
-def select_features_and_coors(features, df_vel0, feature_selection=None, coor_selection=None, frame_range=(None, None)):
-    """
-    Select the intersection of feature and coordinate data.
-
-    Parameters
-    ----------
-    features : mne.time_frequency.EpochsTFRArray
-        Feature data.
-    df_vel0 : pandas.DataFrame
-        Velocity data.
-    feature_selection : numpy.ndarray, optional
-        Indices of valid feature frames; None means keep all.
-    coor_selection : numpy.ndarray, optional
-        Indices of valid coordinate frames; None means keep all.
-    frame_range : tuple of (int or None, int or None)
-        Frame range [start, end] selection.
-
-    Returns
-    -------
-    features_sel : mne.time_frequency.EpochsTFRArray
-        Selected feature data.
-    df_vel_sel : pandas.DataFrame
-        Selected velocity data.
-    """
-    if feature_selection is None:
-        feature_selection = np.arange(len(features))
-    if coor_selection is None:
-        coor_selection = np.arange(df_vel0.shape[0])
-
-    selection = np.intersect1d(feature_selection, coor_selection)
-    if frame_range[0] is not None and frame_range[1] is not None:
-        selection = selection[(selection >= frame_range[0]) & (selection <= frame_range[1])]
-
-    features_sel = features.copy()[selection]
-    df_vel_sel = df_vel0.copy().iloc[selection]
-    return features_sel, df_vel_sel
-
-
-def shuffle_X(X, shuffle_dims=(0, 1, 2, 3), seed=None, save_as=None):
-    """
-    Shuffle the given dimensions of the feature matrix (for permutation
-    testing).
-
-    Parameters
-    ----------
-    X : numpy.ndarray, shape (n_frame, n_channel, n_freq, n_time)
-        Feature matrix, where dim 0 is the sample dimension.
-    shuffle_dims : tuple of int
-        Dimensions to shuffle:
-        - 0: shuffle the frame order (global permutation)
-        - 1/2/3: shuffle the corresponding feature dimension independently
-          within each sample
-    seed : int, optional
-        Random seed.
-    save_as : str or Path, optional
-        If provided, save the index dictionary required for reproduction as
-        a pickle file.
-
-    Returns
-    -------
-    numpy.ndarray
-        Shuffled array.
-    """
-    rng = np.random.default_rng(seed)
-    X = X.copy()
-    index_dict = {}
-
-    # dim 0: shuffle the whole frame order
-    if 0 in shuffle_dims:
-        N = X.shape[0]
-        perm0 = rng.permutation(N)
-        X = X[perm0]
-        index_dict[0] = perm0
-
-    # dim 1,2,3: shuffle the internal order of that dim independently for each frame
-    for d in range(1, X.ndim):
-        if d in shuffle_dims:
-            X, perm_idx = shuffle(X, d, rng)
-            index_dict[d] = perm_idx
-
-    if save_as is not None:
-        with open(save_as, "wb") as f:
-            pickle.dump(index_dict, f)
-
-    return X
-
-
-def apply_shuffle(X, path):
-    """
-    Reproduce the shuffled X using a saved index dictionary.
-
-    Parameters
-    ----------
-    X : numpy.ndarray
-        Original feature array, shape (n_frames, n_channels, n_freqs,
-        n_times).
-    path : str or Path
-        Path to the pickle file containing the index_dict saved by shuffle_X.
-
-    Returns
-    -------
-    numpy.ndarray
-        Array rearranged according to the saved indices.
-
-    Notes
-    -----
-    The dim0 permutation must be applied first (matching the order in
-    shuffle_X); afterwards each feature dimension is rearranged by the
-    per-sample indices saved in index_dict.
-    """
-
-    with open(path, "rb") as f:
-        index_dict = pickle.load(f)
-    
-    X = X.copy()
-
-    if 0 in index_dict:
-        X = X[index_dict[0]]
-
-    for d, perm_idx in index_dict.items():
-        if d == 0:
-            continue
-        X = np.moveaxis(X, d, 1)
-        N, size_d = X.shape[0], X.shape[1]
-        reshaped = perm_idx.reshape(N, size_d, *([1] * (X.ndim - 2)))
-        X = np.take_along_axis(X, reshaped, axis=1)
-        X = np.moveaxis(X, 1, d)
-
-    return X
-
-
 # ===========================================================================
-# Decoding / PLS evaluation helpers
+# TFR constants
 # ===========================================================================
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-DECODING_BLOCKS = ('A00', 'B01')
 N_FREQ_BINS = 15
 N_TIME_BINS = 10
 TIME_RANGE = (-1.0, 0.0)
@@ -961,11 +821,6 @@ TFR_SFREQ = 100.0
 FMIN = 0.0
 FMAX = 150.0
 GEOM_FMIN = 1.0
-N_COMP = 10
-TRAIN_FRAC = 0.7
-LOCO_CONDITIONS = ('Locomotor', 'Walking')
-LOCO_LABELS = ('Static', 'Non-locomotor', 'Locomotor')
-SESSION_CONDITIONS = ('Locomotor', 'Walking')
 
 
 # ---------------------------------------------------------------------------
@@ -1437,12 +1292,62 @@ def static_spans_for_blocks(blocks) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=['block', 'onset', 'end'])
 
 
-def session_static_baseline(blocks, params: dict, tfr_by_block=None) -> dict:
+def _merge_intervals(intervals) -> list:
+    """Merge overlapping or touching (start, end) intervals."""
+    merged = []
+    for start, end in sorted(intervals):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _interval_mask(times, intervals) -> np.ndarray:
+    """Boolean mask of time points covered by the merged intervals."""
+    times = np.asarray(times, dtype=float)
+    mask = np.zeros(len(times), dtype=bool)
+    if not intervals or len(times) == 0:
+        return mask
+    starts = np.asarray([iv[0] for iv in intervals], dtype=float)
+    ends = np.asarray([iv[1] for iv in intervals], dtype=float)
+    idx = np.searchsorted(starts, times, side='right') - 1
+    ok = idx >= 0
+    if ok.any():
+        mask[ok] = times[ok] <= ends[idx[ok]]
+    return mask
+
+
+def _bad_thresh_intervals(block: str) -> dict:
+    """Per-channel ``bad_thresh`` intervals (s, ECoG timeline) of one block.
+
+    Reads ``annots_ecog_<block>.csv`` and merges the spans of each channel.
+    Rows without a channel name are ignored.
+    """
+    path = Path(get_annots_path(block, ANNOT_KIND_ECOG))
+    if not path.exists():
+        return {}
+    df = import_annots(path, type='ecog', subset=['bad_thresh'])
+    raw = {}
+    for _, row in df.iterrows():
+        channel = row['channel']
+        if pd.isna(channel) or not str(channel).strip():
+            continue
+        onset = float(row['onset'])
+        end = onset + float(row['duration'])
+        raw.setdefault(str(channel).strip(), []).append((onset, end))
+    return {ch: _merge_intervals(iv) for ch, iv in raw.items()}
+
+
+def session_static_baseline(blocks, params: dict, tfr_by_block=None,
+                            exclude_bad_thresh: bool = True) -> dict:
     """Per-(channel, frequency) mean/std of dB power over Static spans.
 
     Static spans from all given session blocks are pooled. When a block's TFR
     is supplied in ``tfr_by_block`` it is used directly instead of reloading
-    the BDF segments.
+    the BDF segments. With ``exclude_bad_thresh`` each channel's samples inside
+    its own ``bad_thresh`` annotations are removed from its baseline statistics;
+    the other channels and the remaining samples are kept.
     """
     blocks = list(blocks)
     tfr_by_block = {} if tfr_by_block is None else dict(tfr_by_block)
@@ -1452,34 +1357,70 @@ def session_static_baseline(blocks, params: dict, tfr_by_block=None) -> dict:
 
     margin_s = 1.5 * _tfr_window_support(params) + 1.0
     decim = int(round(ECOG_SFREQ / params['tfr_sfreq']))
+    bad_by_block = ({b: _bad_thresh_intervals(b) for b in blocks}
+                    if exclude_bad_thresh else {})
 
     ch_names = None
     total = 0
-    sum_p = sumsq_p = None
+    sum_p = sumsq_p = count_p = None
     source_blocks = []
     n_segments = 0
+    n_bad_thresh_spans = 0
+    n_excluded_samples = 0
+
+    def accumulate(power, times, names, bad):
+        nonlocal ch_names, total, sum_p, sumsq_p, count_p
+        nonlocal n_segments, n_excluded_samples
+        names = list(names)
+        if ch_names is None:
+            ch_names = names
+            sum_p = np.zeros((len(names), power.shape[1]), dtype=np.float64)
+            sumsq_p = np.zeros_like(sum_p)
+            count_p = np.zeros(len(names), dtype=np.int64)
+        elif ch_names != names:
+            raise ValueError('channel order differs across session blocks')
+        n_t = len(times)
+        if n_t == 0:
+            return
+        excluded = {}
+        for ci, ch in enumerate(names):
+            iv = bad.get(ch)
+            if iv:
+                mask = _interval_mask(times, iv)
+                if mask.any():
+                    excluded[ci] = mask
+        for ci in range(len(names)):
+            vals = power[ci]
+            if ci in excluded:
+                keep = ~excluded[ci]
+                n_keep = int(keep.sum())
+                n_excluded_samples += n_t - n_keep
+                if n_keep == 0:
+                    continue
+                vals = vals[:, keep]
+            else:
+                n_keep = n_t
+            db = 10.0 * np.log10(np.maximum(vals, 1e-30))
+            sum_p[ci] += db.sum(axis=-1)
+            sumsq_p[ci] += np.square(db).sum(axis=-1)
+            count_p[ci] += n_keep
+        total += n_t
+        n_segments += 1
+
     for b, sub in spans.groupby('block', sort=False):
         source_blocks.append(b)
+        bad = bad_by_block.get(b, {})
+        n_bad_thresh_spans += sum(len(iv) for iv in bad.values())
         tfr = tfr_by_block.get(b)
         if tfr is not None:
             t_tfr = np.asarray(tfr.times, dtype=float)
+            names = list(tfr.ch_names)
             for _, row in sub.iterrows():
                 onset, end = float(row['onset']), float(row['end'])
-                mask = (t_tfr >= onset) & (t_tfr <= end)
-                if not mask.any():
+                idx = np.flatnonzero((t_tfr >= onset) & (t_tfr <= end))
+                if len(idx) == 0:
                     continue
-                db = 10.0 * np.log10(np.maximum(tfr.data[:, :, mask], 1e-30))
-                names = list(tfr.ch_names)
-                if ch_names is None:
-                    ch_names = names
-                    sum_p = np.zeros(db.shape[:2], dtype=np.float64)
-                    sumsq_p = np.zeros(db.shape[:2], dtype=np.float64)
-                elif ch_names != names:
-                    raise ValueError('channel order differs across session blocks')
-                sum_p += db.sum(axis=-1)
-                sumsq_p += (db ** 2).sum(axis=-1)
-                total += db.shape[-1]
-                n_segments += 1
+                accumulate(tfr.data[:, :, idx], t_tfr[idx], names, bad)
             continue
 
         from pyedflib import EdfReader
@@ -1500,32 +1441,28 @@ def session_static_baseline(blocks, params: dict, tfr_by_block=None) -> dict:
                 sfreq = float(seg.info['sfreq'])
                 power = _compute_power_chunk(seg.get_data(), sfreq, params)
                 seg_times = seg.first_time + np.arange(power.shape[-1]) * decim / sfreq
-                mask = (seg_times >= onset) & (seg_times <= end)
-                if not mask.any():
+                idx = np.flatnonzero((seg_times >= onset) & (seg_times <= end))
+                if len(idx) == 0:
                     continue
-                db = 10.0 * np.log10(np.maximum(power[:, :, mask], 1e-30))
-                names = list(seg.ch_names)
-                if ch_names is None:
-                    ch_names = names
-                    sum_p = np.zeros(db.shape[:2], dtype=np.float64)
-                    sumsq_p = np.zeros(db.shape[:2], dtype=np.float64)
-                elif ch_names != names:
-                    raise ValueError('channel order differs across session blocks')
-                sum_p += db.sum(axis=-1)
-                sumsq_p += (db ** 2).sum(axis=-1)
-                total += db.shape[-1]
-                n_segments += 1
+                accumulate(power[:, :, idx], seg_times[idx], seg.ch_names, bad)
         finally:
             reader.close()
 
     if total == 0:
         raise ValueError(f'No Static TFR samples found in session blocks {blocks}')
-    mean = sum_p / total
-    var = sumsq_p / total - mean ** 2
+    empty = [ch_names[i] for i in np.flatnonzero(count_p == 0)]
+    if empty:
+        raise ValueError(
+            'No valid Static TFR samples left for channel(s): ' + ', '.join(empty))
+    mean = sum_p / count_p[:, None]
+    var = sumsq_p / count_p[:, None] - mean ** 2
     std = np.sqrt(np.maximum(var, 1e-12))
     return {'mean': mean, 'std': std, 'n_samples': total,
             'ch_names': list(ch_names), 'source_blocks': source_blocks,
-            'n_segments': n_segments}
+            'n_segments': n_segments,
+            'exclude_bad_thresh': bool(exclude_bad_thresh),
+            'n_bad_thresh_spans': int(n_bad_thresh_spans),
+            'n_excluded_samples': int(n_excluded_samples)}
 
 
 def normalize_tfr(tfr, baseline: dict,
@@ -1567,7 +1504,8 @@ def extract_session_tfr(block: str, params: dict | None = None, *,
 
     Each block's full prep BDF is transformed with the multitaper TFR
     parameters; all Static spans of the session are pooled for the per
-    (channel, frequency) dB z-score; each block's normalized TFR is saved as
+    (channel, frequency) dB z-score, excluding each channel's ``bad_thresh``
+    spans from its baseline samples; each block's normalized TFR is saved as
     ``data/ecog/tfr/tfr_<block>.h5`` using MNE's ``RawTFRArray.save``.
     """
     if params is None:
@@ -1623,6 +1561,9 @@ def extract_session_tfr(block: str, params: dict | None = None, *,
             'n_segments': int(baseline['n_segments']),
             'n_samples': int(baseline['n_samples']),
             'ch_names': baseline['ch_names'],
+            'exclude_bad_thresh': bool(baseline['exclude_bad_thresh']),
+            'n_bad_thresh_spans': int(baseline['n_bad_thresh_spans']),
+            'n_excluded_samples': int(baseline['n_excluded_samples']),
         },
         'saved': saved,
     }
@@ -1724,636 +1665,3 @@ def locomotion_labels(block: str, times_abs: np.ndarray) -> np.ndarray:
         mask = (times_abs >= onset) & (times_abs <= end)
         labels[mask] = str(row['description'])
     return labels
-
-
-# ---------------------------------------------------------------------------
-# Metrics and PLS evaluation
-# ---------------------------------------------------------------------------
-def metrics(y_true, y_pred) -> dict:
-    """Regression metrics for one prediction vector."""
-    y_true = np.asarray(y_true, dtype=float).ravel()
-    y_pred = np.asarray(y_pred, dtype=float).ravel()
-    ok = np.isfinite(y_true) & np.isfinite(y_pred)
-    y_true, y_pred = y_true[ok], y_pred[ok]
-    n = int(len(y_true))
-    out = {'n': n, 'r': np.nan, 'rmse': np.nan, 'nrmse': np.nan,
-           'r2': np.nan, 'bias': np.nan, 'slope': np.nan}
-    if n < 3:
-        return out
-    sd_true = float(np.std(y_true))
-    sd_pred = float(np.std(y_pred))
-    if sd_true > 0 and sd_pred > 0:
-        out['r'] = float(pearsonr(y_true, y_pred)[0])
-    out['rmse'] = float(np.sqrt(np.mean((y_pred - y_true) ** 2)))
-    out['nrmse'] = float(out['rmse'] / sd_true) if sd_true > 0 else np.nan
-    ss_tot = float(np.sum((y_true - np.mean(y_true)) ** 2))
-    out['r2'] = (float(1.0 - np.sum((y_pred - y_true) ** 2) / ss_tot)
-                 if ss_tot > 0 else np.nan)
-    out['bias'] = float(np.mean(y_pred - y_true))
-    if sd_true > 0:
-        out['slope'] = float(np.polyfit(y_true, y_pred, 1)[0])
-    return out
-
-
-def gather_features(X: np.ndarray, idx: np.ndarray) -> np.ndarray:
-    """Copy selected frames into a float64 2-D matrix without a large temp copy."""
-    idx = np.asarray(idx)
-    n = len(idx)
-    p = int(np.prod(X.shape[1:]))
-    out = np.empty((n, p), dtype=np.float64)
-    chunk = 2000
-    for i in range(0, n, chunk):
-        j = min(n, i + chunk)
-        out[i:j] = X[idx[i:j]].reshape(j - i, p)
-    return out
-
-
-def fit_pls_predict(X_train: np.ndarray, y_train: np.ndarray,
-                    X_pred: np.ndarray, n_components: int = N_COMP) -> np.ndarray:
-    """Fit PLS on a disposable float64 matrix and return predictions."""
-    pls = PLSRegression(n_components=n_components, scale=False,
-                        max_iter=500, copy=False)
-    pls.fit(np.asarray(X_train, dtype=np.float64),
-            np.asarray(y_train, dtype=np.float64).reshape(-1, 1))
-    return pls.predict(np.asarray(X_pred, dtype=np.float64)).ravel()
-
-
-def contiguous_time_folds(times: np.ndarray, n_folds: int, purge_s: float,
-                          t_lo: float | None = None,
-                          t_hi: float | None = None):
-    """Contiguous folds over time with a purge gap.
-
-    When ``t_lo`` and ``t_hi`` are given the fold boundaries are fixed time
-    percentages of that interval, independent of which samples are present.
-    """
-    times = np.asarray(times, dtype=float)
-    if t_lo is None or t_hi is None:
-        n = len(times)
-        bounds = np.linspace(0, n, n_folds + 1).astype(int)
-        folds = []
-        for k in range(n_folds):
-            val = np.arange(bounds[k], bounds[k + 1])
-            if len(val) == 0:
-                continue
-            t0, t1 = times[val[0]], times[val[-1]]
-            train = np.flatnonzero((times < t0 - purge_s)
-                                   | (times > t1 + purge_s))
-            folds.append((train, val))
-        return folds
-
-    edges = np.linspace(float(t_lo), float(t_hi), n_folds + 1)
-    folds = []
-    for k in range(n_folds):
-        v0, v1 = float(edges[k]), float(edges[k + 1])
-        if k == n_folds - 1:
-            val = np.flatnonzero((times >= v0) & (times <= v1))
-        else:
-            val = np.flatnonzero((times >= v0) & (times < v1))
-        if len(val) == 0:
-            continue
-        train = np.flatnonzero((times < v0 - purge_s) | (times > v1 + purge_s))
-        folds.append((train, val))
-    return folds
-
-
-def evaluate_keypoint(X: np.ndarray, y: np.ndarray, frame_times: np.ndarray,
-                      sel_mask: np.ndarray, *, n_components: int = N_COMP,
-                      train_frac: float = TRAIN_FRAC, n_inner_folds: int = 3,
-                      purge_s: float = 1.15, states: np.ndarray | None = None,
-                      frame_stride: int = 1, min_frames: int = 200,
-                      base: dict | None = None,
-                      split_time: float | None = None):
-    """Evaluate one keypoint with a time-percentage 70/30 split and inner CV.
-
-    The train/test boundary is fixed on the analysis time axis (independent of
-    keypoint masks) so all keypoints share the same test period. Masks only
-    remove samples inside each period.
-    """
-    base = {} if base is None else dict(base)
-    rows = []
-    frame_times = np.asarray(frame_times, dtype=float)
-    sel_mask = np.asarray(sel_mask, dtype=bool)
-    grid = np.ones(len(frame_times), dtype=bool)
-    if frame_stride > 1:
-        grid = np.zeros(len(frame_times), dtype=bool)
-        grid[::frame_stride] = True
-    sel = np.flatnonzero(sel_mask & grid & np.isfinite(y))
-    if len(sel) < min_frames:
-        return rows
-
-    if split_time is None:
-        t0, t1 = float(frame_times[sel[0]]), float(frame_times[sel[-1]])
-        split_time = t0 + train_frac * (t1 - t0)
-    split_time = float(split_time)
-    train_sel = sel[frame_times[sel] < split_time]
-    test_sel = sel[frame_times[sel] >= split_time]
-    train_sel = train_sel[frame_times[train_sel] <= split_time - purge_s]
-    if len(train_sel) < 20 or len(test_sel) < 20:
-        return rows
-
-    # Inner CV on the training segment only, with fixed time-based folds.
-    inner_pred = np.full(len(train_sel), np.nan)
-    folds = contiguous_time_folds(
-        frame_times[train_sel], n_inner_folds, purge_s,
-        t_lo=float(frame_times.min()), t_hi=split_time - purge_s)
-    for tr_local, va_local in folds:
-        if len(tr_local) < 20 or len(va_local) < 5:
-            continue
-        X_tr = gather_features(X, train_sel[tr_local])
-        X_va = gather_features(X, train_sel[va_local])
-        inner_pred[va_local] = fit_pls_predict(
-            X_tr, y[train_sel[tr_local]], X_va, n_components)
-        del X_tr, X_va
-    m_inner = metrics(y[train_sel], inner_pred)
-
-    # Final fit on the whole training segment, evaluated on the held-out test.
-    X_tr = gather_features(X, train_sel)
-    X_te = gather_features(X, test_sel)
-    y_pred_test = fit_pls_predict(X_tr, y[train_sel], X_te, n_components)
-    del X_tr, X_te
-    m_test = metrics(y[test_sel], y_pred_test)
-
-    row = dict(base)
-    row.update({
-        'n_train': int(len(train_sel)), 'n_test': int(len(test_sel)),
-        'n_inner': int(np.isfinite(inner_pred).sum()),
-        'state': 'all',
-        'r_inner': m_inner['r'], 'rmse_inner': m_inner['rmse'],
-        'nrmse_inner': m_inner['nrmse'], 'r2_inner': m_inner['r2'],
-        'r_test': m_test['r'], 'rmse_test': m_test['rmse'],
-        'nrmse_test': m_test['nrmse'], 'r2_test': m_test['r2'],
-        'bias_test': m_test['bias'], 'slope_test': m_test['slope'],
-        'y_std_test': float(np.std(y[test_sel])),
-    })
-    rows.append(row)
-
-    # Per-locomotion breakdown on the test segment (no extra fits).
-    if states is not None:
-        st = states[test_sel]
-        for label in pd.unique(st):
-            mask = st == label
-            if int(mask.sum()) < 20:
-                continue
-            ms = metrics(y[test_sel][mask], y_pred_test[mask])
-            sub = dict(base)
-            sub.update({
-                'n_train': int(len(train_sel)),
-                'n_test': int(mask.sum()),
-                'n_inner': int(np.isfinite(inner_pred).sum()),
-                'state': str(label),
-                'r_inner': np.nan, 'rmse_inner': np.nan,
-                'nrmse_inner': np.nan, 'r2_inner': np.nan,
-                'r_test': ms['r'], 'rmse_test': ms['rmse'],
-                'nrmse_test': ms['nrmse'], 'r2_test': ms['r2'],
-                'bias_test': ms['bias'], 'slope_test': ms['slope'],
-                'y_std_test': float(np.std(y[test_sel][mask])),
-            })
-            rows.append(sub)
-    return rows
-
-
-def evaluate_config(blocks, params: dict, *, time_range: tuple = TIME_RANGE,
-                    n_time_bins: int = N_TIME_BINS,
-                    conditions=LOCO_CONDITIONS, n_components: int = N_COMP,
-                    train_frac: float = TRAIN_FRAC, n_inner_folds: int = 3,
-                    purge_s: float | None = None, cache_dir=None,
-                    target_kind: str = 'global', quantity: str = 'vel_norm',
-                    frame_stride: int = 1, n_jobs: int = 6,
-                    kinematics_fps: float | None = 10.0,
-                    progress=None) -> pd.DataFrame:
-    """Run the full PLS evaluation for one feature configuration."""
-    if purge_s is None:
-        purge_s = (abs(float(time_range[1]) - float(time_range[0]))
-                   + _tfr_window_support(params) + 0.05)
-    config_cols = {
-        'tfr_label': tfr_params_label(params),
-        'method': params['method'],
-        'freq_space': params['freq_space'],
-        'n_cycles_mode': params['n_cycles_mode'],
-        'n_cycles_fixed': (float(params['n_cycles'][0])
-                           if params['n_cycles_mode'] == 'fixed' else np.nan),
-        't_window': params['t_window'],
-        'time_bandwidth': params['time_bandwidth'],
-        'time_range': f'[{time_range[0]:.2f},{time_range[1]:.2f})',
-        'time_start': float(time_range[0]),
-        'time_end': float(time_range[1]),
-        'window_width': float(time_range[1] - time_range[0]),
-        'n_time_bins': int(n_time_bins),
-        'time_step': float((time_range[1] - time_range[0]) / n_time_bins),
-    }
-    rows = []
-    for block in blocks:
-        if progress is not None:
-            progress(f'{block}: compute/load TFR {tfr_params_label(params)}')
-        tfr = compute_block_tfr(block, params, cache_dir=cache_dir)
-        baseline = static_baseline(block, params, cache_dir=cache_dir, tfr=tfr)
-        if list(baseline['ch_names']) != list(tfr.ch_names):
-            raise ValueError(
-                f"baseline channels of session {block[:2]} differ from {block}")
-        features, X = build_features(tfr, block, params, time_range=time_range,
-                                     n_time_bins=n_time_bins,
-                                     baseline=baseline)
-        del tfr
-        frame_times = features.metadata['frame_times'].to_numpy(dtype=float)
-        finite_x = np.empty(len(X), dtype=bool)
-        for i in range(0, len(X), 4000):
-            finite_x[i:i + 4000] = np.isfinite(X[i:i + 4000]).all(axis=(1, 2, 3))
-        bad_idx = select_features(features)
-        not_bad = np.zeros(len(features), dtype=bool)
-        not_bad[bad_idx] = True
-
-        targets = make_targets(
-            load_kinematics(block, target_kind, fps=kinematics_fps), quantity)
-        aligned, align_info = align_targets(features, block, targets)
-        t_start, video_duration = get_video_recording(block)
-        split_time = (float(train_frac) * float(video_duration)
-                      if video_duration and video_duration > 0 else None)
-        states = locomotion_labels(block, frame_times + t_start)
-        if progress is not None:
-            progress(f'{block}: alignment {align_info}')
-
-        for condition in conditions:
-            def run_keypoint(keypoint, condition=condition):
-                y = aligned[keypoint].to_numpy(dtype=float)
-                if condition == 'All':
-                    coor_idx = select_coors(block, keypoint, frame_times)
-                elif condition in LOCO_LABELS:
-                    coor_idx = select_coors(block, keypoint, frame_times,
-                                            locomotion=condition)
-                else:
-                    coor_idx = select_coors(block, keypoint, frame_times,
-                                            behavior=condition)
-                coor_mask = np.zeros(len(features), dtype=bool)
-                coor_mask[coor_idx] = True
-                miss_drop = miss_outlier_mask(block, keypoint, frame_times, y)
-                sel = (finite_x & not_bad & coor_mask & np.isfinite(y)
-                       & ~miss_drop)
-                base = {'block': block, 'monkey': block[:1],
-                        'keypoint': keypoint, 'condition': condition,
-                        'reference_frame': target_kind}
-                base.update(config_cols)
-                out_rows = evaluate_keypoint(
-                    X, y, frame_times, sel, n_components=n_components,
-                    train_frac=train_frac, n_inner_folds=n_inner_folds,
-                    purge_s=purge_s, states=states,
-                    frame_stride=frame_stride, base=base,
-                    split_time=split_time)
-                if progress is not None:
-                    progress(f'{block} {condition} {keypoint}: done')
-                return out_rows
-
-            keypoints = list(aligned.columns)
-            if n_jobs is None or n_jobs <= 1:
-                for keypoint in keypoints:
-                    rows.extend(run_keypoint(keypoint))
-            else:
-                # PLS fits are memory-bandwidth bound; running keypoints in
-                # threads scales well once BLAS internal threads are capped.
-                with threadpool_limits(limits=1):
-                    with ThreadPoolExecutor(max_workers=int(n_jobs)) as ex:
-                        futures = [ex.submit(run_keypoint, keypoint)
-                                   for keypoint in keypoints]
-                        for future in futures:
-                            rows.extend(future.result())
-        del X, features
-    return pd.DataFrame(rows)
-
-
-def selected_session_blocks(block: str) -> list:
-    """Selected blocks of the session containing ``block``.
-
-    Blocks are chosen from ``data_info.csv`` with ``selected == 1`` and the
-    same two-character session prefix; only blocks with a prep BDF are kept.
-    """
-    prefix = block[:2]
-    df_info = import_data_info(if_select=False)
-    out = []
-    for b, row in df_info.iterrows():
-        b = str(b)
-        if not b.startswith(prefix):
-            continue
-        if 'selected' in df_info.columns and int(row['selected']) != 1:
-            continue
-        prep = data_path['ecog'] / 'prep' / f'ecog_{b}_prep.bdf'
-        if prep.exists():
-            out.append(b)
-    if not out:
-        raise ValueError(f'No selected prep block found for session of {block}')
-    return out
-
-
-def _condition_time_mask(block: str, times_abs: np.ndarray,
-                         condition: str) -> np.ndarray:
-    """Boolean mask of frames covered by one locomotion or behavior condition."""
-    times_abs = np.asarray(times_abs, dtype=float)
-    if condition == 'All':
-        return np.ones(len(times_abs), dtype=bool)
-    if condition in LOCO_LABELS:
-        path = Path(get_annots_path(block, ANNOT_KIND_LOCO))
-        kind = 'locomotion'
-    else:
-        path = Path(get_annots_path(block, ANNOT_KIND_BEHAV))
-        kind = 'behavior'
-    mask = np.zeros(len(times_abs), dtype=bool)
-    if not path.exists():
-        return mask
-    df = import_annots(path, type=kind, subset=[condition])
-    for _, row in df.iterrows():
-        onset = float(row['onset'])
-        end = onset + float(row['duration'])
-        mask |= (times_abs >= onset) & (times_abs <= end)
-    return mask
-
-
-def _build_session_compact(blocks, params: dict, *, time_range: tuple,
-                           n_time_bins: int, conditions, cache_dir,
-                           frame_stride: int, target_kind: str,
-                           quantity: str, kinematics_fps, progress=None):
-    """Build per-block compact feature arrays restricted to condition frames."""
-    per_block = []
-    for block in blocks:
-        if progress is not None:
-            progress(f'{block}: compute/load TFR {tfr_params_label(params)}')
-        tfr = compute_block_tfr(block, params, cache_dir=cache_dir)
-        baseline = static_baseline(block, params, cache_dir=cache_dir, tfr=tfr)
-        if list(baseline['ch_names']) != list(tfr.ch_names):
-            raise ValueError(
-                f"baseline channels of session {block[:2]} differ from {block}")
-        features, X = build_features(tfr, block, params,
-                                     time_range=time_range,
-                                     n_time_bins=n_time_bins,
-                                     baseline=baseline)
-        del tfr
-        frame_times = features.metadata['frame_times'].to_numpy(dtype=float)
-        finite_x = np.empty(len(X), dtype=bool)
-        for i in range(0, len(X), 4000):
-            finite_x[i:i + 4000] = np.isfinite(X[i:i + 4000]).all(axis=(1, 2, 3))
-        bad_idx = select_features(features)
-        not_bad = np.zeros(len(features), dtype=bool)
-        not_bad[bad_idx] = True
-
-        targets = make_targets(
-            load_kinematics(block, target_kind, fps=kinematics_fps), quantity)
-        aligned, align_info = align_targets(features, block, targets)
-        t_start, video_duration = get_video_recording(block)
-        if progress is not None:
-            progress(f'{block}: alignment {align_info}')
-
-        times_abs = frame_times + t_start
-        union_mask = np.zeros(len(features), dtype=bool)
-        for condition in conditions:
-            union_mask |= _condition_time_mask(block, times_abs, condition)
-        grid = np.ones(len(features), dtype=bool)
-        if frame_stride > 1:
-            grid = np.zeros(len(features), dtype=bool)
-            grid[::frame_stride] = True
-        idx = np.flatnonzero(union_mask & grid)
-        per_block.append({
-            'block': block,
-            'X': X[idx].copy(),
-            'frame_times': frame_times[idx].copy(),
-            'finite_x': finite_x[idx].copy(),
-            'not_bad': not_bad[idx].copy(),
-            'aligned': aligned.iloc[idx].reset_index(drop=True),
-            't_start': float(t_start),
-            'video_duration': float(video_duration) if video_duration else None,
-            'time_start': float(frame_times.min()),
-        })
-        del features, X, aligned
-    return per_block
-
-
-def _evaluate_merged_keypoint(per_block, keypoint: str, condition: str, *,
-                              n_components: int, train_frac: float,
-                              n_inner_folds: int, purge_s: float,
-                              min_frames: int = 200):
-    """Evaluate one keypoint with all selected session blocks merged."""
-    block_data = []
-    for entry in per_block:
-        block = entry['block']
-        times = entry['frame_times']
-        y = entry['aligned'][keypoint].to_numpy(dtype=float)
-        if condition == 'All':
-            coor_idx = select_coors(block, keypoint, times)
-        elif condition in LOCO_LABELS:
-            coor_idx = select_coors(block, keypoint, times,
-                                    locomotion=condition)
-        else:
-            coor_idx = select_coors(block, keypoint, times,
-                                    behavior=condition)
-        coor_mask = np.zeros(len(times), dtype=bool)
-        coor_mask[coor_idx] = True
-        miss_drop = miss_outlier_mask(block, keypoint, times, y)
-        sel = (entry['finite_x'] & entry['not_bad'] & coor_mask
-               & np.isfinite(y) & ~miss_drop)
-        if entry['video_duration'] and entry['video_duration'] > 0:
-            split_time = float(train_frac) * float(entry['video_duration'])
-        else:
-            split_time = None
-        block_data.append({'block': block, 'X': entry['X'], 'times': times,
-                           'y': y, 'sel': sel, 'split_time': split_time,
-                           'time_start': entry['time_start']})
-
-    total_sel = sum(int(b['sel'].sum()) for b in block_data)
-    if total_sel < min_frames:
-        return []
-
-    train_pairs = []
-    test_pairs = []
-    for bi, b in enumerate(block_data):
-        sel_idx = np.flatnonzero(b['sel'])
-        if len(sel_idx) == 0:
-            continue
-        times = b['times']
-        st = b['split_time']
-        if st is None:
-            t0, t1 = float(times[sel_idx[0]]), float(times[sel_idx[-1]])
-            st = t0 + train_frac * (t1 - t0)
-        b['split_time'] = st
-        tr = sel_idx[times[sel_idx] < st]
-        tr = tr[times[tr] <= st - purge_s]
-        te = sel_idx[times[sel_idx] >= st]
-        if len(tr):
-            train_pairs.append((bi, tr))
-        if len(te):
-            test_pairs.append((bi, te))
-
-    n_train = sum(len(idx) for _, idx in train_pairs)
-    n_test = sum(len(idx) for _, idx in test_pairs)
-    if n_train < 20 or n_test < 20:
-        return []
-
-    def _gather(pairs):
-        parts = [gather_features(block_data[bi]['X'], idx)
-                 for bi, idx in pairs if len(idx)]
-        return np.concatenate(parts, axis=0) if parts else None
-
-    def _gather_y(pairs):
-        parts = [block_data[bi]['y'][idx]
-                 for bi, idx in pairs if len(idx)]
-        return np.concatenate(parts) if parts else np.array([])
-
-    train_entries = []
-    offset = 0
-    for bi, idx in train_pairs:
-        train_entries.append((bi, idx, offset))
-        offset += len(idx)
-    inner_pred = np.full(n_train, np.nan)
-    for k in range(n_inner_folds):
-        val_pairs = []
-        tr_pairs_k = []
-        for bi, idx, _ in train_entries:
-            b = block_data[bi]
-            times = b['times'][idx]
-            t_lo = float(b['time_start'])
-            t_hi = float(b['split_time']) - purge_s
-            if t_hi <= t_lo:
-                continue
-            edges = np.linspace(t_lo, t_hi, n_inner_folds + 1)
-            v0, v1 = float(edges[k]), float(edges[k + 1])
-            if k == n_inner_folds - 1:
-                val_mask = (times >= v0) & (times <= v1)
-            else:
-                val_mask = (times >= v0) & (times < v1)
-            val_local = idx[val_mask]
-            tr_local = idx[(times < v0 - purge_s) | (times > v1 + purge_s)]
-            if len(val_local):
-                val_pairs.append((bi, val_local))
-            if len(tr_local):
-                tr_pairs_k.append((bi, tr_local))
-        if not val_pairs or sum(len(idx) for _, idx in tr_pairs_k) < 20:
-            continue
-        X_tr = _gather(tr_pairs_k)
-        y_tr = _gather_y(tr_pairs_k)
-        X_va = _gather(val_pairs)
-        if X_tr is None or X_va is None:
-            continue
-        pred = fit_pls_predict(X_tr, y_tr, X_va, n_components)
-        del X_tr, X_va
-        lookup = {bi: (idx, off) for bi, idx, off in train_entries}
-        pos = 0
-        for bi, val_idx in val_pairs:
-            p = pred[pos:pos + len(val_idx)]
-            pos += len(val_idx)
-            idx, off = lookup[bi]
-            loc = np.searchsorted(idx, val_idx)
-            inner_pred[off + loc] = p
-
-    y_train_all = _gather_y(train_pairs)
-    m_inner = metrics(y_train_all, inner_pred)
-    X_tr = _gather(train_pairs)
-    X_te = _gather(test_pairs)
-    y_tr = _gather_y(train_pairs)
-    y_te = _gather_y(test_pairs)
-    y_pred = fit_pls_predict(X_tr, y_tr, X_te, n_components)
-    del X_tr, X_te
-    m_test = metrics(y_te, y_pred)
-    return [{
-        'n_train': int(n_train), 'n_test': int(n_test),
-        'n_inner': int(np.isfinite(inner_pred).sum()),
-        'state': condition,
-        'r_inner': m_inner['r'], 'rmse_inner': m_inner['rmse'],
-        'nrmse_inner': m_inner['nrmse'], 'r2_inner': m_inner['r2'],
-        'r_test': m_test['r'], 'rmse_test': m_test['rmse'],
-        'nrmse_test': m_test['nrmse'], 'r2_test': m_test['r2'],
-        'bias_test': m_test['bias'], 'slope_test': m_test['slope'],
-        'y_std_test': float(np.std(y_te)),
-    }]
-
-
-def evaluate_session_config(blocks, params: dict, *,
-                            time_range: tuple = TIME_RANGE,
-                            n_time_bins: int = N_TIME_BINS,
-                            conditions=SESSION_CONDITIONS,
-                            n_components: int = N_COMP,
-                            train_frac: float = TRAIN_FRAC,
-                            n_inner_folds: int = 3,
-                            purge_s: float | None = None, cache_dir=None,
-                            target_kind: str = 'global',
-                            quantity: str = 'vel_norm',
-                            frame_stride: int = 1, n_jobs: int = 6,
-                            kinematics_fps: float | None = 10.0,
-                            progress=None) -> pd.DataFrame:
-    """Evaluate PLS after merging all selected blocks of each session.
-
-    Each element of ``blocks`` is a representative block of one session; the
-    actual blocks are resolved from ``data_info.csv`` (``selected == 1``) and
-    merged into one model per keypoint and state. Only ``Locomotor`` and
-    ``Walking`` states are produced.
-    """
-    if purge_s is None:
-        purge_s = (abs(float(time_range[1]) - float(time_range[0]))
-                   + _tfr_window_support(params) + 0.05)
-    config_cols = {
-        'tfr_label': tfr_params_label(params),
-        'method': params['method'],
-        'freq_space': params['freq_space'],
-        'n_cycles_mode': params['n_cycles_mode'],
-        'n_cycles_fixed': (float(params['n_cycles'][0])
-                           if params['n_cycles_mode'] == 'fixed' else np.nan),
-        't_window': params['t_window'],
-        'time_bandwidth': params['time_bandwidth'],
-        'time_range': f'[{time_range[0]:.2f},{time_range[1]:.2f})',
-        'time_start': float(time_range[0]),
-        'time_end': float(time_range[1]),
-        'window_width': float(time_range[1] - time_range[0]),
-        'n_time_bins': int(n_time_bins),
-        'time_step': float((time_range[1] - time_range[0]) / n_time_bins),
-    }
-    rows = []
-    for representative in blocks:
-        selected = selected_session_blocks(representative)
-        if progress is not None:
-            progress(f"{representative}: merged blocks {', '.join(selected)}")
-        per_block = _build_session_compact(
-            selected, params, time_range=time_range,
-            n_time_bins=n_time_bins, conditions=conditions,
-            cache_dir=cache_dir, frame_stride=frame_stride,
-            target_kind=target_kind, quantity=quantity,
-            kinematics_fps=kinematics_fps, progress=progress)
-        keypoints = (list(per_block[0]['aligned'].columns)
-                     if per_block else [])
-        for condition in conditions:
-            def run_keypoint(keypoint, condition=condition):
-                out = _evaluate_merged_keypoint(
-                    per_block, keypoint, condition,
-                    n_components=n_components, train_frac=train_frac,
-                    n_inner_folds=n_inner_folds, purge_s=purge_s)
-                base = {'block': representative,
-                        'blocks': '+'.join(selected),
-                        'monkey': representative[:1],
-                        'keypoint': keypoint,
-                        'condition': condition,
-                        'reference_frame': target_kind}
-                base.update(config_cols)
-                for row in out:
-                    row.update(base)
-                return out
-
-            if n_jobs is None or n_jobs <= 1:
-                for keypoint in keypoints:
-                    rows.extend(run_keypoint(keypoint))
-            else:
-                with threadpool_limits(limits=1):
-                    with ThreadPoolExecutor(max_workers=int(n_jobs)) as ex:
-                        futures = [ex.submit(run_keypoint, keypoint)
-                                   for keypoint in keypoints]
-                        for future in futures:
-                            rows.extend(future.result())
-        del per_block
-    return pd.DataFrame(rows)
-
-
-def summarize_results(df: pd.DataFrame) -> pd.DataFrame:
-    """Mean/std across keypoints for each configuration and condition."""
-    metric_cols = [c for c in (
-        'r_inner', 'rmse_inner', 'nrmse_inner', 'r2_inner',
-        'r_test', 'rmse_test', 'nrmse_test', 'r2_test',
-        'bias_test', 'slope_test') if c in df.columns]
-    exclude = {'block', 'monkey', 'keypoint', 'n_train', 'n_test',
-               'n_inner', 'y_std_test', 'state', *metric_cols}
-    group_cols = [c for c in df.columns if c not in exclude]
-    overall = df[df['state'] == 'all'].copy()
-    agg = overall.groupby(group_cols, dropna=False)[metric_cols].agg(
-        ['mean', 'std'])
-    return agg

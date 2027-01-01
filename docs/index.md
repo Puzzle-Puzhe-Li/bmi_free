@@ -9,7 +9,7 @@ ECoG-based brain-machine interface: decoding, visualization, and analysis.
 | `io` | 数据导入：BDF/ECoG、运动捕捉坐标、骨架配置、标注等 |
 | `features` | TFR 计算与特征切片（支持 MATLAB CWT 和 MNE 内置方法） |
 | `kinematics` | 关节角度与角速度计算、EDF 导出 |
-| `pls` | PLS 回归模型训练、滑动窗口 r 值、权重可视化 |
+| `pls` | PLS 解码评估、时间划分/内层 CV、权重存储与加载 |
 | `prep` | 预处理：双侧平均重参考等 |
 | `plot` | 皮层拓扑图可视化（MATLAB NMT-ECoG-Mapper 封装） |
 | `utils` | 工具函数：shuffle、epoch 筛选、Tag 管理等 |
